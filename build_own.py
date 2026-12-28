@@ -1,5 +1,5 @@
 """Builds ArdiaApp.dll for this fork, out of the way: low priority, few jobs. build_own.py [quick|final] [jobs]
-quick = no link-time optimisation, for trying things. final = the release build: opt-level 3 and AVX2 (any Intel or AMD chip from about 2015 on)."""
+quick = no link-time optimisation, for trying things. final = the release build: small, with the drawing crates at opt-level 3, and AVX2 (any Intel or AMD chip from about 2015 on)."""
 import os, pathlib, subprocess, sys, time
 kind = sys.argv[1] if len(sys.argv) > 1 else "quick"
 jobs = sys.argv[2] if len(sys.argv) > 2 else "5"

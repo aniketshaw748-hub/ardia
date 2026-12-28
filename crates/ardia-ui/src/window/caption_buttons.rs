@@ -545,7 +545,7 @@ pub fn press_caption(control: Control, close: &CloseWith, window: &mut Window, c
     act(control, close, window, cx);
 }
 
-fn act(control: Control, close: &CloseWith, window: &mut Window, cx: &mut App) {
+pub(super) fn act(control: Control, close: &CloseWith, window: &mut Window, cx: &mut App) {
     match control {
         Control::Minimize | Control::MinimizeLight => window.minimize_window(),
         Control::Maximize | Control::Restore | Control::ZoomLight => window.zoom_window(),
@@ -558,7 +558,7 @@ fn clicked_by_the_app(platform: Platform) -> bool {
     platform != Platform::Windows
 }
 
-pub(super) fn takes_clicks(
+fn takes_clicks(
     this: gpui::Stateful<gpui::Div>,
     control: Control,
     close_with: CloseWith,

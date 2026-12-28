@@ -1,11 +1,17 @@
 //! Minimise, maximise and close, out of the way: a panel that grows out of the window's right edge into the top corner when
 //! the pointer touches the top edge there. The same place whether the sidebar is open, hidden or peeking
 //! (ardia-browser/ardia#10579, #11541).
+//!
+//! The panel is shown above the page on a surface of its own (`Deferred::beyond_window`). Cutting a hole for it out of the page's
+//! window on every frame, as other UI over a page does, takes Windows 25 to 90 ms a frame while the page is on screen.
 
 use std::time::{Duration, Instant};
 
 use ardia_state::shortcuts::Platform;
-use gpui::{AnyElement, Context, DispatchPhase, MouseExitEvent, MouseMoveEvent, Window, canvas, div, prelude::*};
+use gpui::{
+    AnyElement, Context, DispatchPhase, MouseButton, MouseExitEvent, MouseMoveEvent, Window, canvas,
+    deferred, div, prelude::*,
+};
 
 use crate::scale::px;
 use crate::window::browser_window::BrowserWindowView;
@@ -13,8 +19,8 @@ use crate::primitives::a11y::Accessible;
 use crate::primitives::icons::icon;
 use crate::primitives::theme_bridge::hsla;
 use crate::window::caption_buttons::{
-    CaptionInk, CloseWith, Control, Spot, WindowFrame, captions, close_hover_fill,
-    close_pressed_fill, closes_the_browser_window, press_caption, takes_clicks,
+    CaptionInk, CloseWith, Control, Spot, WindowFrame, act, captions, close_hover_fill,
+    close_pressed_fill, closes_the_browser_window, press_caption,
 };
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
@@ -27,6 +33,10 @@ const PAD: f32 = 4.0;
 const HEIGHT: f32 = 36.0;
 const CORNER: f32 = 12.0;
 const GLYPH: f32 = 13.0;
+/// Windows rounds the corners of a window that is not maximised; the panel follows its top right one.
+const WINDOW_CORNER: f32 = 8.0;
+/// Room around the panel on its surface, for the shadow and for growing a little too far.
+const ROOM: f32 = 36.0;
 const CHIP: [f32; 2] = [30.0, 28.0];
 const CHIP_CORNER: f32 = 8.0;
 /// How much lighter than a menu it is on dark, so it stands out from a dark page.
@@ -38,8 +48,8 @@ const TRIGGER_WIDTH: f32 = 300.0;
 const TRIGGER_CUT: f32 = 1.0;
 const TRIGGER_HEIGHT: f32 = 3.0;
 const REACH: f32 = 24.0;
-const GROW: Duration = Duration::from_millis(340);
-const SHRINK: Duration = Duration::from_millis(190);
+const GROW: Duration = Duration::from_millis(280);
+const SHRINK: Duration = Duration::from_millis(160);
 const LINGER: Duration = Duration::from_millis(350);
 
 /// Layouts whose window buttons are drawn here instead of in the sidebar or on a plate over the page.
@@ -63,15 +73,29 @@ fn stretch(shown: f32) -> f32 {
     1.0 + 2.2 * t * t * t + 1.2 * t * t
 }
 
-/// The panel on its way: a drop out of the right edge that widens, then rises into the corner. It reaches past the window's
-/// top and right by its own corner, so the window cuts those corners square and only the lower left one stays round.
-fn grown(rest: Rect, shown: f32) -> Rect {
+/// The panel on its way: a drop out of the right edge that widens, then rises into the corner, with the radii of its corners from
+/// the top left round. At the end only the lower left one is round.
+fn grown(rest: Rect, shown: f32, window_corner: f32) -> (Rect, [f32; 4]) {
     let wide = rest.w * stretch(shown);
     let rise = part(shown, 0.1, 0.75);
     let between = |from: f32, to: f32| from + (to - from) * rise;
-    let top = between((HEIGHT - DROP) / 2.0, -CORNER);
+    let top = between((HEIGHT - DROP) / 2.0, 0.0);
     let bottom = between((HEIGHT + DROP) / 2.0, HEIGHT);
-    Rect::new(rest.right() - wide, top, wide + CORNER, bottom - top)
+    let round = |radius: f32| radius.min(wide.max(0.0));
+    (
+        Rect::new(rest.right() - wide, top, wide, bottom - top),
+        [
+            round(between(DROP / 2.0, 0.0)),
+            round(window_corner * part(shown, 0.6, 0.75)),
+            0.0,
+            round(between(DROP / 2.0, CORNER)),
+        ],
+    )
+}
+
+/// The device pixel at or left of `x`.
+fn on_pixel(x: f32, dpi: f32) -> f32 {
+    (x * dpi + 0.01).floor() / dpi
 }
 
 /// How much of an icon is there. The one nearest the edge comes first.
@@ -173,6 +197,7 @@ pub(crate) fn window_buttons(
     maximized: bool,
     frame: WindowFrame,
     captions_now: (&CaptionPeek, Instant),
+    dpi: f32,
     cx: &Context<BrowserWindowView>,
 ) -> Vec<AnyElement> {
     let layout = c.layout;
@@ -225,42 +250,60 @@ pub(crate) fn window_buttons(
     let count = controls.len();
     let rest = at_rest(width, count);
     let ink = CaptionInk::of_palette(c.p);
-    let corner = CORNER.min(DROP / 2.0 + CORNER * part(shown, 0.1, 0.75));
-    drawn.push(
-        div()
-            .debug_selector(|| "caption-panel".into())
-            .place_at(grown(rest, shown))
-            .rounded(px(corner))
-            .bg(c.p.popover_fill)
-            .occlude()
-            .child(crate::content::web_slot::page_hole(corner))
-            // The outline is a layer of its own: a border on the panel itself would make the hole one point smaller.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(corner))
-                    .when(c.p.dark, |this| this.bg(gpui::white().opacity(LIFT)))
-                    .border_1()
-                    .border_color(c.p.popover_border),
-            )
-            .into_any_element(),
-    );
-    drawn.extend(controls.into_iter().enumerate().map(|(index, control)| {
+    let corner = if maximized { 0.0 } else { WINDOW_CORNER };
+    let (place, [top_left, top_right, bottom_right, bottom_left]) = grown(rest, shown, corner);
+    // Sizes are rounded to device pixels, so what ends at the window's edge has to start on one, or it stops a pixel short of it.
+    let from = |x: f32| on_pixel(x, dpi);
+    let surface_x = from(rest.x - ROOM);
+    let surface = Rect::new(surface_x, 0.0, rest.right() - surface_x, HEIGHT + ROOM);
+    let place_x = from(place.x);
+    let place = Rect::new(place_x - surface_x, place.y, rest.right() - place_x, place.h);
+    let shaped = |this: gpui::Div| {
+        this.rounded_tl(px(top_left))
+            .rounded_tr(px(top_right))
+            .rounded_br(px(bottom_right))
+            .rounded_bl(px(bottom_left))
+    };
+    let shadow = |y: f32, blur: f32, strength: f32| {
+        crate::primitives::controls::shadow(gpui::black().opacity(strength * shown), y, blur)
+    };
+    let panel = shaped(div())
+        .debug_selector(|| "caption-panel".into())
+        .place_at(place)
+        .bg(c.p.popover_fill.opacity(1.0 / c.p.popover_fill.a.max(0.01)))
+        .shadow(vec![shadow(2.0, 6.0, 0.18), shadow(8.0, 22.0, 0.30)])
+        .occlude()
+        .child(crate::content::web_slot::page_hole(CORNER))
+        .child(
+            shaped(div())
+                .absolute()
+                .inset_0()
+                .when(c.p.dark, |this| this.bg(gpui::white().opacity(LIFT)))
+                .border_1()
+                .border_color(c.p.popover_border.opacity(0.6)),
+        );
+    let buttons = controls.into_iter().enumerate().map(|(index, control)| {
         let there = arrived(shown, count - 1 - index);
         let first = if index == 0 { PAD } else { 0.0 };
-        let last = if index + 1 == count { PAD } else { 0.0 };
-        let left = rest.x + PAD + index as f32 * PITCH - first;
-        let cell = Rect::new(
-            left + (1.0 - there) * PITCH / 2.0,
-            0.0,
-            PITCH + first + last,
-            HEIGHT,
-        );
-        panel_button(control, cell, first, ink, closes_the_browser_window(c))
-            .opacity(there)
-            .into_any_element()
-    }));
+        let left = rest.x + PAD + index as f32 * PITCH + (1.0 - there) * PITCH / 2.0;
+        let x = from(left - first);
+        let right = if index + 1 == count { rest.right() } else { from(left + PITCH) };
+        let cell = Rect::new(x - surface_x, 0.0, right - x, HEIGHT);
+        panel_button(control, cell, left - x, ink, closes_the_browser_window(c)).opacity(there)
+    });
+    drawn.push(
+        deferred(
+            div()
+                .place_at(surface)
+                .overflow_hidden()
+                // Nothing to see: it keeps the surface one size while the panel grows in it.
+                .bg(gpui::black().opacity(0.001))
+                .child(panel)
+                .children(buttons),
+        )
+        .beyond_window()
+        .into_any_element(),
+    );
     drawn
 }
 
@@ -301,11 +344,14 @@ fn panel_button(
             press_caption(control, &press_with, window, cx)
         })
         .occlude();
-    let button = match control.area() {
-        Some(area) => button.window_control_area(area),
-        None => button,
-    };
-    takes_clicks(button, control, close_with).child(
+    // On a surface of its own it is not the window's frame to Windows, so the press is the app's.
+    let button = button
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            ardia_telemetry::counts::count("window_buttons_pressed");
+            act(control, &close_with, window, cx);
+        });
+    button.child(
         div()
             .id("chip")
             .place_at(chip)
@@ -361,14 +407,29 @@ mod tests {
     #[test]
     fn it_grows_out_of_the_right_edge_and_ends_flush_in_the_corner() {
         let rest = at_rest(1536.0, 3);
-        let hidden = grown(rest, 0.0);
-        assert!((hidden.x - 1536.0).abs() < 1e-3, "nothing of it is inside the window");
+        let (hidden, _) = grown(rest, 0.0, 8.0);
+        assert!(hidden.w.abs() < 1e-3, "nothing of it is there");
         assert!(hidden.y > 0.0 && hidden.bottom() < HEIGHT, "it starts as a drop beside the icons");
-        let there = grown(rest, 1.0);
-        assert!((there.x - rest.x).abs() < 1e-3);
-        assert!((there.bottom() - HEIGHT).abs() < 1e-3);
-        assert_eq!((there.y, there.right()), (-CORNER, 1536.0 + CORNER));
-        assert!((0..=20).all(|step| grown(rest, step as f32 / 20.0).right() > 1536.0));
+        let (there, corners) = grown(rest, 1.0, 8.0);
+        assert!((there.x - rest.x).abs() < 1e-3 && (there.w - rest.w).abs() < 1e-3);
+        assert_eq!((there.y, there.bottom()), (0.0, HEIGHT));
+        assert_eq!(corners, [0.0, 8.0, 0.0, CORNER], "round only at the lower left and the window's own corner");
+        for step in 0..=20 {
+            let (on_the_way, _) = grown(rest, step as f32 / 20.0, 0.0);
+            assert!((on_the_way.right() - 1536.0).abs() < 1e-3, "it never leaves the edge");
+            assert!(on_the_way.w < rest.w + ROOM, "nor its surface");
+        }
+    }
+
+    #[test]
+    fn what_reaches_the_windows_edge_is_whole_pixels_wide() {
+        for dpi in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for x in [1390.0, 1426.3, 1497.9] {
+                let at = on_pixel(x, dpi);
+                assert!(at <= x + 0.02 && x - at < 1.0 / dpi + 0.02);
+                assert!(((at * dpi).round() - at * dpi).abs() < 1e-2, "{x} at {dpi}");
+            }
+        }
     }
 
     #[test]

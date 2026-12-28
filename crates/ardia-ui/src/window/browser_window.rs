@@ -6307,6 +6307,7 @@ impl BrowserWindowView {
             maximized,
             frame,
             (&self.captions, now),
+            window.scale_factor() * crate::scale::current(),
             cx,
         );
         let strip_peek_controls = if strip_peek {

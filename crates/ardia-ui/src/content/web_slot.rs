@@ -210,7 +210,8 @@ fn record_drawn_hole(
     let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
         return;
     };
-    if !has_area(bounds) {
+    // Shown above the page on a surface of its own (`Deferred::beyond_window`): the page can stay whole.
+    if !has_area(bounds) || window.beyond_window_area().is_some() {
         return;
     }
     let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);

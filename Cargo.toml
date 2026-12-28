@@ -221,13 +221,22 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 32
 
-# The fork's release build: made for speed, where the shipped one is made small (opt-level s).
+# The fork's release build: small like the shipped one, so that it opens fast (opt-level 3 throughout made it 32 MB bigger for 4%), and
+# made for speed where frames are drawn.
 [profile.own]
 inherits = "release"
-opt-level = 3
 codegen-units = 16
 debug = false
 strip = "symbols"
+
+[profile.own.package.gpui]
+opt-level = 3
+
+[profile.own.package.gpui_windows]
+opt-level = 3
+
+[profile.own.package.taffy]
+opt-level = 3
 
 [profile.ci-package]
 inherits = "release"
