@@ -66,6 +66,14 @@ impl UiHost for AppCoordinator {
         self.bridge.lock().runtime(tab).launch_card
     }
 
+    fn last_press(&self, tab_id: &TabId) -> Option<serde_json::Value> {
+        AppCoordinator::last_press(self, tab_id)
+    }
+
+    fn pointer_in_page(&self, tab_id: &TabId) -> Option<(f64, f64)> {
+        crate::popup_host::with_bridge(|host| host.pointer_in_page(self, tab_id))
+    }
+
     fn page_holds_pointer(&self, tab_id: &TabId) -> bool {
         self.engine_tab(tab_id).is_some_and(|tab| {
             crate::pointer_hold::HOLDS

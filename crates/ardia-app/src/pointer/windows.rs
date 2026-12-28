@@ -79,6 +79,9 @@ pub fn note(seen: &MSG, at: Instant) -> bool {
     match input_of(seen.message, seen.wParam) {
         Some(Input::Button(phase, button)) => {
             let keys = keys_held(held_now);
+            if (phase, button) == (PointerPhase::Down, PointerButton::Left) {
+                crate::departure::note_press(at);
+            }
             crate::pointer::note_button(phase, button, keys, at);
             shortcut_button(button)
                 && crate::mouse_shortcuts::handle(

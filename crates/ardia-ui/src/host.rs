@@ -561,6 +561,18 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         false
     }
 
+    /// What the page in front said when the mouse was last pressed (`departure.js`): when it was made, and where the link goes.
+    fn last_press(&self, tab_id: &TabId) -> Option<serde_json::Value> {
+        let _ = tab_id;
+        None
+    }
+
+    /// Where the pointer is in the tab's page, in points from its top left corner, wherever the last event came from.
+    fn pointer_in_page(&self, tab_id: &TabId) -> Option<(f64, f64)> {
+        let _ = tab_id;
+        None
+    }
+
     fn page_holds_pointer(&self, tab_id: &TabId) -> bool {
         let _ = tab_id;
         false

@@ -303,6 +303,7 @@ pub struct Bridge {
     pub(crate) page_presses: HashSet<WindowId>,
     pub(crate) pages_to_refocus: HashMap<WindowId, Vec<TabId>>,
     pub(crate) overlay_holds: crate::popup_host::OverlayHolds,
+    pub(crate) pressed: Option<crate::departure::Pressed>,
     pub(crate) placed_slots:
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,

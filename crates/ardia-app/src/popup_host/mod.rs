@@ -54,6 +54,10 @@ pub trait PopupHostBridge: PopupPolicy {
     fn release_page(&self, _window: &WindowId) {}
     fn forget_window(&self, _app: &AppCoordinator, _window: &WindowId) {}
 
+    /// Where the pointer is in the tab's page, in points from its top left corner.
+    fn pointer_in_page(&self, _app: &AppCoordinator, _tab: &TabId) -> Option<(f64, f64)> {
+        None
+    }
     fn pointer_from_bottom(&self, _app: &AppCoordinator, _tab: &TabId) -> Option<f64> {
         None
     }

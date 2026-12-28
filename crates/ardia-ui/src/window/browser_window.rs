@@ -193,7 +193,12 @@ pub struct BrowserWindowView {
     search_cut: Option<crate::window::search_cut::SearchCut>,
     search_cut_task: Option<gpui::Task<()>>,
     hero_seen: Option<crate::ntp::HeroSeen>,
+    page_width: f32,
     cover_seen: Option<TabId>,
+    /// The tab in front and whether it was loading, as last looked at.
+    was_loading: Option<(TabId, bool, String)>,
+    layout_page: Option<Rect>,
+    ring_task: Option<gpui::Task<()>>,
     ntp_reveal: crate::window::ntp_reveal::NtpReveal,
     glow_end_task: Option<(Instant, Task<()>)>,
     page_focus: Option<PageFocusWait>,
@@ -626,7 +631,11 @@ impl BrowserWindowView {
             search_cut: None,
             search_cut_task: None,
             hero_seen: None,
+            page_width: 0.0,
             cover_seen: None,
+            was_loading: None,
+            layout_page: None,
+            ring_task: None,
             ntp_reveal: Default::default(),
             glow_end_task: None,
             page_focus: None,
@@ -1092,6 +1101,9 @@ impl BrowserWindowView {
                 .warm_active_index(&self.state, &self.window_id, cx);
         }
         self.applied_revision = self.applied_revision.max(revision);
+        let in_front = self.active_tab();
+        self.cover_new_page(in_front.as_deref(), cx);
+        self.open_pressed_link(in_front.as_deref(), cx);
         self.forget_viewport_focus_if_active_changed();
         if changed {
             self.fresh_tab = self
@@ -3871,7 +3883,6 @@ impl BrowserWindowView {
         {
             cx.notify();
         }
-        self.cover_new_page(active_tab.as_deref(), cx);
         let active = active_tab.map(|tab| tab.id.clone());
         self.new_tab_linger.follow(
             &self.state,
@@ -3908,6 +3919,13 @@ impl BrowserWindowView {
         if self.cover_seen == id {
             return;
         }
+        // A page can open a tab before it says which address it is for.
+        if active.is_some_and(|tab| {
+            tab.url.starts_with("about:blank")
+                && ardia_state::store::now_ms() - tab.created_at < NEW_PAGE_MS
+        }) {
+            return;
+        }
         self.cover_seen = id;
         let web = |url: &str| url.starts_with("http://") || url.starts_with("https://");
         let Some(tab) = active.filter(|tab| {
@@ -3924,6 +3942,40 @@ impl BrowserWindowView {
         self.run_cut(cut, 1.0, started, cx);
     }
 
+    /// The tab in front goes to another site: the cover spreads from the pointer.
+    fn open_pressed_link(&mut self, active: Option<&Tab>, cx: &mut Context<Self>) {
+        use crate::window::search_cut::{SearchCut, other_site};
+        let now = active.map(|tab| (tab.id.clone(), tab.live.loading, tab.url.clone()));
+        let before = std::mem::replace(&mut self.was_loading, now.clone());
+        let (Some(tab), Some((was, was_loading, left))) = (active, before) else {
+            return;
+        };
+        if !tab.live.loading || tab.id != was || self.search_cut.is_some() || self.reduce_motion(cx) {
+            return;
+        }
+        let (url, leaves) = if other_site(&left, &tab.url) && !tab.live.can_go_forward {
+            // The new page is there, not painted yet. Going back leaves pages ahead; that is quick, and stays as it is.
+            (tab.url.clone(), None)
+        } else if !was_loading && let Some(press) = self.host.last_press(&tab.id) {
+            let over = press.get("to").and_then(|to| to.as_str()).unwrap_or_default();
+            if !other_site(&tab.url, over) {
+                return;
+            }
+            (over.to_owned(), crate::window::search_cut::born(&press))
+        } else {
+            return;
+        };
+        let page = self.layout_page.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
+        let zoom = f64::from(crate::scale::current());
+        let middle = [page.w / 2.0, page.h / 2.0];
+        let at = self.host.pointer_in_page(&tab.id).map_or(middle, |(x, y)| {
+            let (x, y) = ((x / zoom) as f32, (y / zoom) as f32);
+            [x.clamp(0.0, page.w), y.clamp(0.0, page.h)]
+        });
+        let now = crate::sidebar::motion_clock::now();
+        self.run_cut(SearchCut::link(tab.id.clone(), &url, at, leaves, now), page.w, now, cx);
+    }
+
     fn run_cut(
         &mut self,
         cut: crate::window::search_cut::SearchCut,
@@ -3931,8 +3983,11 @@ impl BrowserWindowView {
         started: Instant,
         cx: &mut Context<Self>,
     ) {
-        use crate::window::search_cut::{ASK_EVERY, FirstLook, PATIENCE};
+        use crate::window::search_cut::{ASK_EVERY, FirstLook, PATIENCE, born};
+        let cut = cut.calm(self.reduce_motion(cx));
         let tab = cut.tab.clone();
+        let leaves = cut.leaves();
+        let mut idle = 0;
         self.search_cut = Some(cut);
         self.search_cut_task = Some(cx.spawn(async move |view, cx| {
             loop {
@@ -3942,9 +3997,21 @@ impl BrowserWindowView {
                 let answer = answer.await.ok().flatten();
                 let done = view.update(cx, |view, cx| {
                     let now = crate::sidebar::motion_clock::now();
+                    let loading = view.state.tab(tab.as_str()).is_some_and(|tab| tab.live.loading);
+                    // The page that was left is still there: not the one to wait for.
+                    let old = leaves.is_some() && answer.as_ref().and_then(born) == leaves;
+                    // Neither will a page come that says nothing although it has loaded.
+                    let silent = answer.is_none() && silent_by_now(started, now);
+                    idle = if (old || silent) && !loading { idle + 1 } else { 0 };
+                    let answer = answer.filter(|_| !old);
                     let Some(cut) = view.search_cut.as_mut().filter(|cut| cut.tab == tab) else {
                         return true;
                     };
+                    if idle >= 6 {
+                        cut.cancel(now);
+                        cx.notify();
+                        return true;
+                    }
                     let late = now.saturating_duration_since(started) >= PATIENCE;
                     if let Some(look) =
                         answer.and_then(|answer| FirstLook::read(&answer, width))
@@ -5433,6 +5500,12 @@ pub use super::preview_hooks::{PreviewAlert, PreviewPill};
 
 /// A tab opened longer ago than this is no new page.
 const NEW_PAGE_MS: i64 = 1500;
+
+/// A page answers within a moment of loading. Before that, no answer says nothing.
+fn silent_by_now(started: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(started) > Duration::from_millis(700)
+}
+
 const JUST_OPENED_MS: i64 = 300;
 
 impl Render for BrowserWindowView {
@@ -5705,13 +5778,22 @@ impl BrowserWindowView {
             self.search_cut = None;
             self.search_cut_task = None;
         }
+        if self.search_cut.is_some() && self.ring_task.is_none() {
+            self.ring_task = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(Duration::from_millis(14)).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.ring_task = None;
+                    cx.notify();
+                });
+            }));
+        }
         let toolbar_gliding = toolbar_moving
             && crate::content::auto_hide::with_motion(&self.window_id, |m| m.gliding(now));
         let dock_moving = self.dock_moving(now);
         if toolbar_gliding
             || self.peek.running(now)
             || self.captions.running(now)
-            || self.search_cut.as_ref().is_some_and(|cut| cut.moving(now))
+            || self.search_cut.as_ref().is_some_and(|cut| cut.hurries(now))
             || crate::sidebar::pager::settling(self.window_id.as_str())
         {
             window.request_interactive_frame();
@@ -6409,8 +6491,10 @@ impl BrowserWindowView {
             let _ = shown;
             self.hero_seen = Some(crate::ntp::hero_seen(&chrome, page, &self.panel));
         }
+        self.page_width = page.w;
+        self.layout_page = Some(page);
         let search_cut = self.search_cut.as_ref().zip(chrome.active).map(|(cut, tab)| {
-            let mark = match self.hero_seen.filter(|_| cut.from_start_page) {
+            let mark = match self.hero_seen.filter(|_| cut.from_start_page()) {
                 Some(seen) => crate::ntp::mark_alone(&chrome, tab, seen.mark),
                 None => div().into_any_element(),
             };

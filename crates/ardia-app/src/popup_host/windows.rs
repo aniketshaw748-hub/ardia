@@ -58,6 +58,27 @@ impl PopupHostBridge for NativePopupHostBridge {
         )
     }
 
+    fn pointer_in_page(&self, app: &AppCoordinator, tab: &TabId) -> Option<(f64, f64)> {
+        let state = app.store().snapshot();
+        let window = &state.tab(tab.as_str())?.window_id;
+        let hwnd = crate::host_window::native_handle(app, window)?.as_ptr();
+        let frame = app
+            .bridge
+            .lock()
+            .page_slots
+            .get(window)?
+            .iter()
+            .find(|(id, _)| id == tab)?
+            .1;
+        let mut point = POINT::default();
+        let scale = crate::host_window::backend::window_scale(hwnd)?;
+        if unsafe { GetCursorPos(&mut point) == 0 || ScreenToClient(hwnd, &mut point) == 0 } {
+            return None;
+        }
+        let points = |at: i32, from: f64| (f64::from(at) - from) / f64::from(scale);
+        Some((points(point.x, frame.x), points(point.y, frame.y)))
+    }
+
     fn pointer_from_bottom(&self, app: &AppCoordinator, tab: &TabId) -> Option<f64> {
         let state = app.store().snapshot();
         let window = &state.tab(tab.as_str())?.window_id;

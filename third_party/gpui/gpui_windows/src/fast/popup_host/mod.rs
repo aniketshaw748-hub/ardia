@@ -248,7 +248,19 @@ fn present(window: &WindowsWindow, hwnd: HWND, popup: &PopupFrame, scene: &Scene
     let (panel, owner) = HOSTS.with_borrow_mut(|hosts| {
         let host = hosts.entry(hwnd.0 as isize).or_default();
         host.inner = Rc::as_ptr(inner) as usize;
-        let panel = host.shown.remove(&popup.id()).or_else(|| host.pool.pop());
+        let panel = host.shown.remove(&popup.id()).or_else(|| {
+            let size = popup.bounds().size;
+            let area = size.width.as_f32() * size.height.as_f32() * scale * scale;
+            // The one last used at about this size: giving a surface other buffers takes several frames.
+            let nearest = |panel: &Panel| {
+                let rect = panel.rect;
+                let had = ((rect.right - rect.left) * (rect.bottom - rect.top)).max(1) as f32;
+                (had / area.max(1.0)).ln().abs()
+            };
+            let best = (0..host.pool.len())
+                .min_by(|a, b| nearest(&host.pool[*a]).total_cmp(&nearest(&host.pool[*b])))?;
+            (nearest(&host.pool[best]) < 1.5).then(|| host.pool.swap_remove(best))
+        });
         let owner = popup
             .parent()
             .and_then(|parent| host.shown.get(&parent))

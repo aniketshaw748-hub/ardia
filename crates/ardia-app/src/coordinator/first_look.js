@@ -1,6 +1,6 @@
-var painted = performance.getEntriesByType("paint").some(function (e) { return e.name === "first-contentful-paint" });
+var painted = performance.getEntriesByType("paint").some(function (e) { return e.name === "first-contentful-paint" }) || document.readyState === "complete";
 var solid = function (el) { for (; el; el = el.parentElement) { var c = getComputedStyle(el).backgroundColor; if (c && !/^rgba\(.*, 0\)$|^transparent$/.test(c)) return c } return "" };
-var out = { at: location.href, painted: painted, wide: innerWidth, page: document.body ? solid(document.body) : "", full: document.readyState === "complete" || (painted && document.body.innerText.length > 500), box: null };
+var out = { at: location.href, born: performance.timeOrigin, painted: painted, wide: innerWidth, page: document.body ? solid(document.body) : "", full: document.readyState === "complete" || (painted && document.body.innerText.length > 500), box: null };
 var field = Array.prototype.find.call(document.querySelectorAll("textarea[name=q],input[name=q],input[type=search]"), function (e) { var r = e.getBoundingClientRect(); return r.width > 120 && r.height > 8 && r.top >= 0 && r.top < innerHeight / 2 });
 if (field) {
   var inner = field.getBoundingClientRect(), look = getComputedStyle(field), shell = field, best = null;
