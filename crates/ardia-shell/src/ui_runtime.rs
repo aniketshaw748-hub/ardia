@@ -500,7 +500,7 @@ const ui = Object.freeze({
     if (typeof target !== "function") throw new TypeError("ardia/ui: " + spec + " has no view export named " + exportName);
     const props = jsonParse(propsJson);
     const gen = Number.isFinite(generationBase) && generationBase > 0 ? generationBase : 0;
-    const view = { id, hooks: [], hook: 0, handlers: [], gen, props, cx: null, render: null, hasAsyncError: false, asyncError: null, pendingAnswer: false, subs: new Set() };
+    const view = { id, hooks: [], hook: 0, handlers: [], past: [], gen, props, cx: null, render: null, hasAsyncError: false, asyncError: null, pendingAnswer: false, subs: new Set() };
     view.cx = makeCx(view);
     views.set(id, view);
     if (target.prototype && typeof target.prototype.render === "function") {
@@ -525,6 +525,8 @@ const ui = Object.freeze({
     const view = views.get(id);
     if (!view) throw new Error("ardia/ui: view " + id + " is not mounted");
     if (view.hasAsyncError) { const error = view.asyncError; view.hasAsyncError = false; view.asyncError = null; throw error; }
+    view.past.push([view.gen, view.handlers]);
+    if (view.past.length > 8) view.past.shift();
     view.handlers = [];
     view.hook = 0;
     view.pendingAnswer = false;
@@ -541,8 +543,12 @@ const ui = Object.freeze({
   },
   dispatch(id, gen, handler, payloadJson) {
     const view = views.get(id);
-    if (!view || view.gen !== gen) return false;
-    const callback = view.handlers[handler];
+    if (!view) return false;
+    // The person pressed what was on screen. If the view was redrawn since, that is one of the last few drawings, not nothing.
+    let handlers = view.gen === gen ? view.handlers : null;
+    for (let i = view.past.length - 1; !handlers && i >= 0; i--) if (view.past[i][0] === gen) handlers = view.past[i][1];
+    if (!handlers) return false;
+    const callback = handlers[handler];
     if (!callback) return false;
     const previous = current;
     current = view;

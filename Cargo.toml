@@ -221,6 +221,14 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 32
 
+# The fork's release build: made for speed, where the shipped one is made small (opt-level s).
+[profile.own]
+inherits = "release"
+opt-level = 3
+codegen-units = 16
+debug = false
+strip = "symbols"
+
 [profile.ci-package]
 inherits = "release"
 opt-level = 0

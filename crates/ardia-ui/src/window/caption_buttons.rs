@@ -306,7 +306,12 @@ pub fn placement(platform: Platform, spot: Spot, maximized: bool, frame: WindowF
             let shown = sides.all();
             let mut row = vec![Control::Menu];
             row.extend(shown.iter().copied());
-            if spot.bare() {
+            if crate::window::caption_peek::drawn_here(platform, spot) {
+                Placement {
+                    spot: if spot.bare() { Vec::new() } else { vec![Control::Menu] },
+                    ..Placement::default()
+                }
+            } else if spot.bare() {
                 Placement {
                     corner: shown,
                     ..Placement::default()
@@ -810,7 +815,7 @@ pub fn caption_buttons(
         .collect()
 }
 
-fn closes_the_browser_window(c: &Chrome) -> CloseWith {
+pub(crate) fn closes_the_browser_window(c: &Chrome) -> CloseWith {
     let emit = c.emit.clone();
     std::rc::Rc::new(move |window, cx| {
         emit.send(

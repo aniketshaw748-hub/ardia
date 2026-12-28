@@ -3354,12 +3354,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 "the page slot must be finite and nonempty",
             ));
         }
-        let (key, native, generation) = {
+        let (key, native, generation, first) = {
             let mut state = self.shared.state.lock();
             let entry = state.live_tab(tab)?;
             if entry.window != Some(window) {
                 return Err(EngineError::UnknownTab(tab));
             }
+            let first = !entry.slot_shown;
             let only_moved = frame.is_some()
                 && entry.app_places
                 && entry.slot_shown
@@ -3375,10 +3376,16 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 }
                 return Ok(());
             }
-            (key, native, generation)
+            (key, native, generation, first)
         };
         let answer = self.sync("tab.show", slot_args(&key, frame, holes), native)?;
         acknowledged("tab.show", &answer)?;
+        // On Windows the engine cuts the holes and then shows the page's window, and showing it for the first time makes Chromium
+        // drop them (host.cc, Host::ShowTab). Asked again with the window on screen, they stay.
+        if cfg!(windows) && first && frame.is_some() && !holes.is_empty() {
+            let again = self.sync("tab.show", slot_args(&key, frame, holes), native)?;
+            acknowledged("tab.show", &again)?;
+        }
         let mut state = self.shared.state.lock();
         if let Some(entry) = state
             .tabs
@@ -4508,6 +4515,26 @@ mod tests {
             shows().last(),
             Some(&json!({"key": key_of(&engine, left), "visible": false}))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_page_shown_for_the_first_time_gets_its_holes_again_once_it_is_on_screen() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let shows = || {
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, args, _)| verb == "tab.show" && args.get("holes").is_some())
+                .count()
+        };
+        let frame = Some(Rect::new(0.0, 0.0, 400.0, 600.0));
+        let edge = [PageHole::new(Rect::new(0.0, 0.0, 3.0, 600.0), 0.0)];
+        engine.set_tab_slot(window, tab, frame, &edge).unwrap();
+        assert_eq!(shows(), 2, "Chromium drops the holes as the window first shows");
+        engine.set_tab_slot(window, tab, frame, &edge).unwrap();
+        assert_eq!(shows(), 3, "and keeps them from then on");
     }
 
     #[test]

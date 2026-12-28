@@ -175,6 +175,7 @@ pub struct BrowserWindowView {
     pub(super) dock_slide: Option<super::dock_motion::DockSlide>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
+    pub(crate) captions: crate::window::caption_peek::CaptionPeek,
     pub(crate) float_morph: Motion,
     pub(crate) float_peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
@@ -603,6 +604,7 @@ impl BrowserWindowView {
             dock_slide: None,
             slide_frames: None,
             peek: Motion::rest(0.0),
+            captions: Default::default(),
             float_morph: Motion::rest(0.0),
             float_peek: Motion::rest(0.0),
             peek_motion: Default::default(),
@@ -5605,6 +5607,7 @@ impl BrowserWindowView {
         let dock_moving = self.dock_moving(now);
         if toolbar_gliding
             || self.peek.running(now)
+            || self.captions.running(now)
             || crate::sidebar::pager::settling(self.window_id.as_str())
         {
             window.request_interactive_frame();
@@ -6298,6 +6301,14 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        let window_buttons = crate::window::caption_peek::window_buttons(
+            &chrome,
+            control_platform,
+            maximized,
+            frame,
+            (&self.captions, now),
+            cx,
+        );
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,
@@ -6560,6 +6571,7 @@ impl BrowserWindowView {
                 ))
             })
             .children(corner_captions)
+            .children(window_buttons)
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))

@@ -59,12 +59,16 @@ pub const TOOLS_EDGE: f32 = sidebar::INSET + 1.0;
 pub const TOOLS_TOGGLE_X: f32 = 70.75 + 32.0;
 pub const NAV_LEFT_WITHOUT_TOGGLE: f32 = 70.75 + 27.0 - TOOLS_PITCH;
 pub const FULL_SCREEN_TOGGLE_X: f32 = 29.0;
+const WINDOWS_TOGGLE_X: f32 = TOOLS_TOGGLE_X - 3.0 * crate::window::caption_buttons::PITCH;
 
 pub fn toggle_x(window_full_screen: bool) -> f32 {
     if window_full_screen {
         FULL_SCREEN_TOGGLE_X
     } else if crate::window::caption_buttons::platform() == Platform::Mac {
         TOOLS_TOGGLE_X.max(mac_lights_end() + TOOLS_PLATE / 2.0)
+    } else if crate::window::caption_buttons::platform() == Platform::Windows {
+        // Only the menu is left of it; the window buttons are in the window's top right corner (caption_peek.rs).
+        WINDOWS_TOGGLE_X
     } else {
         TOOLS_TOGGLE_X
     }

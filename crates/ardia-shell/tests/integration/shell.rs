@@ -83,13 +83,20 @@ fn tsx_function_components_hooks_and_relative_imports(app: &mut TestAppContext) 
     let id = view_id(&view, &mut cx);
     assert!(runtime.dispatch(id, snapshot.generation, handler, &json!({ "x": 1, "y": 2 })));
     wait_for_text(&view, &mut cx, "n=42");
-    let stale = runtime.dispatch(id, snapshot.generation, handler, &json!({}));
-    assert!(stale, "the message is accepted");
+    assert!(runtime.dispatch(id, snapshot.generation, handler, &json!({})));
+    wait_for_text(&view, &mut cx, "n=43");
+    for n in 44..54 {
+        let now = self::snapshot(&view, &mut cx).unwrap();
+        let handler = click_handler(&now).unwrap();
+        assert!(runtime.dispatch(id, now.generation, handler, &json!({})));
+        wait_for_text(&view, &mut cx, &format!("n={n}"));
+    }
+    assert!(runtime.dispatch(id, snapshot.generation, handler, &json!({})));
     settle(&view, &mut cx);
     assert_eq!(
         view_texts(&view, &mut cx),
-        vec!["n=42", "inc"],
-        "stale generations are ignored"
+        vec!["n=53", "inc"],
+        "a press on one of the last few drawings counts, one on a long gone drawing doesn't"
     );
 }
 
