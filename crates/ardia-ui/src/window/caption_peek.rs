@@ -1,5 +1,6 @@
-//! Minimise, maximise and close, out of the way: they rest above the window's top right corner and slide in when the pointer
-//! touches the top edge there. The same place whether the sidebar is open, hidden or peeking (ardia-browser/ardia#10579, #11541).
+//! Minimise, maximise and close, out of the way: a panel that grows out of the window's right edge into the top corner when
+//! the pointer touches the top edge there. The same place whether the sidebar is open, hidden or peeking
+//! (ardia-browser/ardia#10579, #11541).
 
 use std::time::{Duration, Instant};
 
@@ -8,31 +9,37 @@ use gpui::{AnyElement, Context, DispatchPhase, MouseExitEvent, MouseMoveEvent, W
 
 use crate::scale::px;
 use crate::window::browser_window::BrowserWindowView;
+use crate::primitives::a11y::Accessible;
+use crate::primitives::icons::icon;
+use crate::primitives::theme_bridge::hsla;
 use crate::window::caption_buttons::{
-    CaptionInk, Metrics, Spot, WindowFrame, captions, closes_the_browser_window,
-    inked_caption_button,
+    CaptionInk, CloseWith, Control, Spot, WindowFrame, captions, close_hover_fill,
+    close_pressed_fill, closes_the_browser_window, press_caption, takes_clicks,
 };
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 use crate::window::motion::{Curve, Motion};
 use crate::window::place_at::PlaceAt;
 
-const BUTTONS: Metrics = Metrics {
-    button: 40.0,
-    height: 30.0,
-    pitch: 40.0,
-    lead: 0.0,
-    glyph: 12.0,
-    radius: 15.0,
-};
+const PITCH: f32 = 34.0;
+/// Space beside the first and the last icon. It belongs to their buttons, so a push into the corner is a press on close.
 const PAD: f32 = 4.0;
-const EDGE: f32 = 8.0;
+const HEIGHT: f32 = 36.0;
+const CORNER: f32 = 12.0;
+const GLYPH: f32 = 13.0;
+const CHIP: [f32; 2] = [30.0, 28.0];
+const CHIP_CORNER: f32 = 8.0;
+/// How much lighter than a menu it is on dark, so it stands out from a dark page.
+const LIFT: f32 = 0.045;
+/// Where it comes out of the edge: a drop this high, level with the icons.
+const DROP: f32 = 22.0;
 /// The part of the top edge that brings them in. Over a page it is cut one point high, so nothing of the page is lost.
 const TRIGGER_WIDTH: f32 = 300.0;
 const TRIGGER_CUT: f32 = 1.0;
 const TRIGGER_HEIGHT: f32 = 3.0;
 const REACH: f32 = 24.0;
-const MOVE: Duration = Duration::from_millis(160);
+const GROW: Duration = Duration::from_millis(340);
+const SHRINK: Duration = Duration::from_millis(190);
 const LINGER: Duration = Duration::from_millis(350);
 
 /// Layouts whose window buttons are drawn here instead of in the sidebar or on a plate over the page.
@@ -41,8 +48,36 @@ pub fn drawn_here(platform: Platform, spot: Spot) -> bool {
 }
 
 fn at_rest(width: f32, count: usize) -> Rect {
-    let wide = count as f32 * BUTTONS.pitch + 2.0 * PAD;
-    Rect::new(width - EDGE - wide, EDGE, wide, BUTTONS.height + 2.0 * PAD)
+    let wide = count as f32 * PITCH + 2.0 * PAD;
+    Rect::new(width - wide, 0.0, wide, HEIGHT)
+}
+
+fn part(shown: f32, from: f32, to: f32) -> f32 {
+    let t = ((shown - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How far it has grown out of the edge: a little too far, then back.
+fn stretch(shown: f32) -> f32 {
+    let t = shown.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.2 * t * t * t + 1.2 * t * t
+}
+
+/// The panel on its way: a drop out of the right edge that widens, then rises into the corner. It reaches past the window's
+/// top and right by its own corner, so the window cuts those corners square and only the lower left one stays round.
+fn grown(rest: Rect, shown: f32) -> Rect {
+    let wide = rest.w * stretch(shown);
+    let rise = part(shown, 0.1, 0.75);
+    let between = |from: f32, to: f32| from + (to - from) * rise;
+    let top = between((HEIGHT - DROP) / 2.0, -CORNER);
+    let bottom = between((HEIGHT + DROP) / 2.0, HEIGHT);
+    Rect::new(rest.right() - wide, top, wide + CORNER, bottom - top)
+}
+
+/// How much of an icon is there. The one nearest the edge comes first.
+fn arrived(shown: f32, from_edge: usize) -> f32 {
+    let start = 0.2 + 0.13 * from_edge as f32;
+    part(shown, start, start + 0.45)
 }
 
 /// Whether the pointer is where the buttons should be out.
@@ -53,10 +88,6 @@ fn wants_out(out: bool, x: f32, y: f32, width: f32) -> bool {
     } else {
         x >= width - TRIGGER_WIDTH && y < TRIGGER_HEIGHT
     }
-}
-
-fn sliding_top(rest: Rect, shown: f32) -> f32 {
-    rest.y - (rest.bottom() + 2.0) * (1.0 - shown)
 }
 
 pub(crate) struct CaptionPeek {
@@ -86,15 +117,15 @@ impl CaptionPeek {
 }
 
 impl BrowserWindowView {
-    fn slide_captions(&mut self, out: bool, cx: &mut Context<Self>) {
+    fn move_captions(&mut self, out: bool, cx: &mut Context<Self>) {
         let now = crate::sidebar::motion_clock::now();
         let time = if self.reduce_motion(cx) {
             Duration::ZERO
         } else {
-            MOVE
+            if out { GROW } else { SHRINK }
         };
         let to = if out { 1.0 } else { 0.0 };
-        self.captions.motion.go(to, time, Curve::EaseOut, now);
+        self.captions.motion.go(to, time, Curve::Linear, now);
         cx.notify();
     }
 
@@ -103,7 +134,7 @@ impl BrowserWindowView {
         if over {
             self.captions.close = None;
             if !self.captions.out() {
-                self.slide_captions(true, cx);
+                self.move_captions(true, cx);
             }
         } else if self.captions.out() && self.captions.close.is_none() {
             self.close_captions_later(window, cx);
@@ -129,7 +160,7 @@ impl BrowserWindowView {
                 if resting {
                     view.close_captions_later(window, cx);
                 } else {
-                    view.slide_captions(false, cx);
+                    view.move_captions(false, cx);
                 }
             });
         }));
@@ -191,35 +222,118 @@ pub(crate) fn window_buttons(
         return drawn;
     }
     let controls = captions(platform, maximized, frame);
-    let rest = at_rest(width, controls.len());
-    let place = Rect::new(rest.x, sliding_top(rest, shown), rest.w, rest.h);
+    let count = controls.len();
+    let rest = at_rest(width, count);
     let ink = CaptionInk::of_palette(c.p);
+    let corner = CORNER.min(DROP / 2.0 + CORNER * part(shown, 0.1, 0.75));
     drawn.push(
         div()
-            .debug_selector(|| "caption-pill".into())
-            .place_at(place)
-            .rounded(px(rest.h / 2.0))
+            .debug_selector(|| "caption-panel".into())
+            .place_at(grown(rest, shown))
+            .rounded(px(corner))
             .bg(c.p.popover_fill)
             .occlude()
-            .child(crate::content::web_slot::page_hole(rest.h / 2.0))
+            .child(crate::content::web_slot::page_hole(corner))
+            // The outline is a layer of its own: a border on the panel itself would make the hole one point smaller.
             .child(
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(rest.h / 2.0))
+                    .rounded(px(corner))
+                    .when(c.p.dark, |this| this.bg(gpui::white().opacity(LIFT)))
                     .border_1()
                     .border_color(c.p.popover_border),
             )
-            .children(controls.into_iter().enumerate().map(|(index, control)| {
-                let center = [
-                    PAD + BUTTONS.button / 2.0 + index as f32 * BUTTONS.pitch,
-                    PAD + BUTTONS.height / 2.0,
-                ];
-                inked_caption_button(control, center, ink, BUTTONS, closes_the_browser_window(c))
-            }))
             .into_any_element(),
     );
+    drawn.extend(controls.into_iter().enumerate().map(|(index, control)| {
+        let there = arrived(shown, count - 1 - index);
+        let first = if index == 0 { PAD } else { 0.0 };
+        let last = if index + 1 == count { PAD } else { 0.0 };
+        let left = rest.x + PAD + index as f32 * PITCH - first;
+        let cell = Rect::new(
+            left + (1.0 - there) * PITCH / 2.0,
+            0.0,
+            PITCH + first + last,
+            HEIGHT,
+        );
+        panel_button(control, cell, first, ink, closes_the_browser_window(c))
+            .opacity(there)
+            .into_any_element()
+    }));
     drawn
+}
+
+/// One button: it takes presses up to the window's edges and lights a smaller chip around its icon.
+fn panel_button(
+    control: Control,
+    cell: Rect,
+    before: f32,
+    ink: CaptionInk,
+    close_with: CloseWith,
+) -> gpui::Stateful<gpui::Div> {
+    let name = control.selector();
+    let close = control == Control::Close;
+    let (hover, pressed) = if close {
+        (close_hover_fill(), close_pressed_fill())
+    } else {
+        (ink.hover, ink.pressed)
+    };
+    let lit = if close {
+        hsla(ardia_theme::RgbaColor::WHITE)
+    } else {
+        ink.icon
+    };
+    let chip = Rect::new(
+        before + (PITCH - CHIP[0]) / 2.0,
+        (HEIGHT - CHIP[1]) / 2.0,
+        CHIP[0],
+        CHIP[1],
+    );
+    let press_with = std::rc::Rc::clone(&close_with);
+    let button = div()
+        .id(name)
+        .debug_selector(move || name.into())
+        .place_at(cell)
+        .group(name)
+        .a11y_button(control.label())
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            press_caption(control, &press_with, window, cx)
+        })
+        .occlude();
+    let button = match control.area() {
+        Some(area) => button.window_control_area(area),
+        None => button,
+    };
+    takes_clicks(button, control, close_with).child(
+        div()
+            .id("chip")
+            .place_at(chip)
+            .rounded(px(CHIP_CORNER))
+            .group_hover(name, move |style| style.bg(hover))
+            .group_active(name, move |style| style.bg(pressed))
+            .child(
+                div()
+                    .id("icon")
+                    .centred_overlay()
+                    .when(close, |this| {
+                        this.group_hover(name, |style| style.opacity(0.0))
+                            .group_active(name, |style| style.opacity(0.0))
+                    })
+                    .child(icon(control.glyph(), GLYPH, ink.icon)),
+            )
+            .when(close, |this| {
+                this.child(
+                    div()
+                        .id("icon-lit")
+                        .centred_overlay()
+                        .opacity(0.0)
+                        .group_hover(name, |style| style.opacity(1.0))
+                        .group_active(name, |style| style.opacity(1.0))
+                        .child(icon(control.glyph(), GLYPH, lit)),
+                )
+            }),
+    )
 }
 
 #[cfg(test)]
@@ -245,10 +359,21 @@ mod tests {
     }
 
     #[test]
-    fn hidden_they_are_wholly_above_the_window() {
+    fn it_grows_out_of_the_right_edge_and_ends_flush_in_the_corner() {
         let rest = at_rest(1536.0, 3);
-        assert!(sliding_top(rest, 0.0) + rest.h < 0.0);
-        assert_eq!(sliding_top(rest, 1.0), EDGE);
-        assert_eq!(rest.right(), 1536.0 - EDGE);
+        let hidden = grown(rest, 0.0);
+        assert!((hidden.x - 1536.0).abs() < 1e-3, "nothing of it is inside the window");
+        assert!(hidden.y > 0.0 && hidden.bottom() < HEIGHT, "it starts as a drop beside the icons");
+        let there = grown(rest, 1.0);
+        assert!((there.x - rest.x).abs() < 1e-3);
+        assert!((there.bottom() - HEIGHT).abs() < 1e-3);
+        assert_eq!((there.y, there.right()), (-CORNER, 1536.0 + CORNER));
+        assert!((0..=20).all(|step| grown(rest, step as f32 / 20.0).right() > 1536.0));
+    }
+
+    #[test]
+    fn the_icons_follow_from_the_edge_and_all_arrive() {
+        assert!(arrived(0.45, 0) > arrived(0.45, 1) && arrived(0.45, 1) > arrived(0.45, 2));
+        assert!((0..3).all(|icon| arrived(0.0, icon) == 0.0 && arrived(1.0, icon) == 1.0));
     }
 }

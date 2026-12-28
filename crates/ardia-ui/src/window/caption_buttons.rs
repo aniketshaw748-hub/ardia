@@ -59,7 +59,7 @@ impl Control {
         )
     }
 
-    fn glyph(self) -> Icon {
+    pub(super) fn glyph(self) -> Icon {
         match self {
             Control::Menu => Icon::Ellipsis,
             Control::Minimize | Control::MinimizeLight => Icon::Minus,
@@ -558,7 +558,7 @@ fn clicked_by_the_app(platform: Platform) -> bool {
     platform != Platform::Windows
 }
 
-fn takes_clicks(
+pub(super) fn takes_clicks(
     this: gpui::Stateful<gpui::Div>,
     control: Control,
     close_with: CloseWith,
