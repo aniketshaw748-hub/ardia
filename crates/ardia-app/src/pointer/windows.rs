@@ -76,6 +76,9 @@ pub fn shortcut_button(button: PointerButton) -> bool {
 }
 
 pub fn note(seen: &MSG, at: Instant) -> bool {
+    if crate::platform::mouse_gestures::note(seen) {
+        return true;
+    }
     match input_of(seen.message, seen.wParam) {
         Some(Input::Button(phase, button)) => {
             let keys = keys_held(held_now);

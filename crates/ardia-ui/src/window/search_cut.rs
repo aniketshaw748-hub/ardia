@@ -1,13 +1,13 @@
-//! Getting into a page with nothing in between: the page is generated out of the middle of the window.
+//! Getting into a page with nothing in between: the page is generated out of what was pressed.
 //!
-//! While a page loads, it is covered, and rings of dithered pixels ripple out from the middle of the cover. Once the page has painted,
-//! it comes out of the middle through the same pixels until it is all there. What starts it:
+//! While a page loads, it is covered, and rings of dithered pixels leave the thing it comes from, in the shape of that thing. Once the
+//! page has painted, it grows out of the same place through the same pixels until it is all there. What starts it:
 //!
-//! - a search from the start page: its box glides to where the results page has its own box and waits there; the page says exactly
-//!   where that is and how it looks (`first_look.js`), so that ours can go away on top of it unseen;
-//! - an address typed there: its box falls into the middle, where the rings start;
-//! - a tab in front that goes to another site: the cover spreads from the pointer over the page it leaves, at once if the mouse was pressed on a
-//!   link to one, else when the tab has the new address;
+//! - a search from the start page: the rings leave its bar while it glides to where the results page has its own, and stay around it;
+//!   the page says exactly where its bar is and how it looks (`first_look.js`), so that ours can go away on top of it unseen;
+//! - an address typed there: the bar stays, rings leave it, and the page grows out of it;
+//! - a tab in front that goes to another site: the cover spreads from the pressed link over the page it leaves, at once if the page said
+//!   on the press where the link goes (`departure.js`), else from the pointer when the tab has the new address;
 //! - a new page in front: covered from the start, so its first, still empty (white) frame is never seen.
 //!
 //! Pages within a site are left alone; Chromium changes those without a gap. The cover is drawn above the page on a surface of its own
@@ -38,9 +38,9 @@ const LAND: Duration = Duration::from_millis(110);
 const LEAVE: Duration = Duration::from_millis(140);
 /// How long the cover takes to spread from a pressed link.
 const SPREAD: Duration = Duration::from_millis(300);
-/// How long the box with an address takes to fall into the middle.
-const FALL: Duration = Duration::from_millis(260);
-/// How long the page takes to come out of the middle.
+/// How long the start page's box with an address takes to become a bar.
+const FALL: Duration = Duration::from_millis(240);
+/// How long the page takes to grow out of what it comes from.
 const REVEAL: Duration = Duration::from_millis(680);
 /// Without motion, the cover only fades.
 const FADE: Duration = Duration::from_millis(170);
@@ -89,6 +89,16 @@ fn css_color(text: &str) -> Option<Hsla> {
 fn point_size(answer: &Value, width: f32) -> Option<f32> {
     let wide = answer.get("wide")?.as_f64()? as f32;
     Some(if wide > 0.0 { width / wide } else { 1.0 })
+}
+
+/// Where the pressed link is, by `departure.js`'s answer, with a little air around it. `width` is the page's in points.
+pub fn link_place(answer: &Value, width: f32) -> Option<Rect> {
+    let k = point_size(answer, width)?;
+    let at = answer.get("at")?.as_array()?;
+    let n = |i: usize| Some(at.get(i)?.as_f64()? as f32 * k);
+    let (x, y, w, h) = (n(0)?, n(1)?, n(2)?, n(3)?);
+    // A link as big as a picture wall gives no shape to come out of.
+    (w < width * 0.9 && h < 420.0).then(|| Rect::new(x - 12.0, y - 8.0, w + 24.0, h + 16.0))
 }
 
 /// The document an answer comes from.
@@ -229,7 +239,7 @@ enum From {
     /// The start page's box, with an address.
     Address { bar: Rect, text: String },
     /// A link in the page that the same tab leaves, whose document this is.
-    Link { at: [f32; 2], leaves: Option<f64> },
+    Link { at: Rect, leaves: Option<f64> },
     /// Nothing to come from.
     Nowhere,
 }
@@ -313,9 +323,9 @@ impl SearchCut {
         Self::with(tab, host_of(url), from, now)
     }
 
-    /// From the pointer at `at` in the page, for a tab that goes to `url`. `leaves` is when the document it leaves was made, which
+    /// From the link at `at` in the page, for a tab that goes to `url`. `leaves` is when the document it leaves was made, which
     /// tells it from the one that follows; `None` if that one is there already.
-    pub fn link(tab: TabId, url: &str, at: [f32; 2], leaves: Option<f64>, now: Instant) -> Self {
+    pub fn link(tab: TabId, url: &str, at: Rect, leaves: Option<f64>, now: Instant) -> Self {
         Self::with(tab, host_of(url), From::Link { at, leaves }, now)
     }
 
@@ -446,14 +456,15 @@ impl SearchCut {
 
 /// A pixel of the cover, in pixels of the screen.
 const CELL: f32 = 8.0;
-/// Distances are in halves of the page's diagonal: the corners are at 1.
-const RING_EVERY: f32 = 0.5;
-const RING_SPEED: f32 = 0.6;
-const RINGS: usize = 24;
-const EDGE: f32 = 0.22;
-/// The rings' heights are worked out for this many distances from the middle, up to a little past the corners.
-const STEPS: usize = 1024;
-const REACH: f32 = 1.02;
+/// Distances are from the outline of what the page comes from, in halves of the page's diagonal.
+const RING_EVERY: f32 = 0.36;
+const RING_SPEED: f32 = 0.56;
+/// Where a ring has calmed down.
+const RING_END: f32 = 1.35;
+const EDGE: f32 = 0.2;
+/// The rings' heights are worked out for this many distances, up to the farthest a corner can be.
+const STEPS: usize = 2048;
+const REACH: f32 = 2.05;
 
 /// The order in which the pixels of an 8 by 8 tile come (Bayer's), as thresholds between 0 and 1.
 fn threshold(x: usize, y: usize) -> f32 {
@@ -466,58 +477,99 @@ fn threshold(x: usize, y: usize) -> f32 {
     (value as f32 + 0.5) / 64.0
 }
 
+/// The bar the rings have the shape of: its middle, half its size and its corners, in pixels of the page on the screen.
+#[derive(Clone, Copy)]
+struct Outline {
+    middle: [f32; 2],
+    half: [f32; 2],
+    round: f32,
+}
+
+impl Outline {
+    fn of(bar: Rect, round: f32, scale: f32) -> Self {
+        let half = [bar.w / 2.0 * scale, bar.h / 2.0 * scale];
+        Outline {
+            middle: [bar.x * scale + half[0], bar.y * scale + half[1]],
+            half,
+            round: (round * scale).min(half[0]).min(half[1]),
+        }
+    }
+
+    /// How far a point is from the outline: below 0 inside.
+    fn distance(&self, x: f32, y: f32) -> f32 {
+        let dx = (x - self.middle[0]).abs() - self.half[0] + self.round;
+        let dy = (y - self.middle[1]).abs() - self.half[1] + self.round;
+        let (ox, oy) = (dx.max(0.0), dy.max(0.0));
+        (ox * ox + oy * oy).sqrt() + dx.max(dy).min(0.0) - self.round
+    }
+}
+
 /// How the field stands at one moment.
 #[derive(Clone, Copy)]
 struct Field {
+    /// What it comes from, in points of the page, and how round that is.
+    bar: Rect,
+    round: f32,
     /// Seconds since the rings started.
     age: f32,
-    /// How far the cover has spread, from where; `None` once it is everywhere.
-    spread: Option<([f32; 2], f32)>,
-    /// How far the page has come out, 0 to 1.
+    /// How far the cover has spread over the page that is left, 0 to 1; `None` once it is everywhere.
+    spread: Option<f32>,
+    /// How far the page has grown out, 0 to 1.
     out: f32,
     ground: Hsla,
     ink: Hsla,
 }
 
-/// A front that runs out from a point: how much of the pixel at `distance` it has taken.
+/// The fronts of a moment, worked out once for all its pixels.
+struct Fronts {
+    /// The water's height by distance, looked up instead of worked out for every pixel.
+    heights: Vec<f32>,
+    spread: Option<f32>,
+    out: Option<f32>,
+}
+
+/// A front that runs out from the outline: how much of the pixel at `distance` it has taken.
 fn taken(front: f32, distance: f32) -> f32 {
     (front - distance) / EDGE
 }
 
 impl Field {
-    /// The height of the water at `distance` from the middle: thin fronts with long tails, calmer as they go out.
-    fn ring(&self, fronts: &[f32], distance: f32) -> f32 {
+    /// The height of the water at `distance` from the outline: thin fronts with long tails, calmer as they go out.
+    fn ring(fronts: &[f32], distance: f32) -> f32 {
         let mut height: f32 = 0.0;
         for &front in fronts {
             let behind = front - distance;
             let shape = if behind > 0.0 {
-                (-behind / (0.05 + 0.09 * front)).exp()
+                (-behind / (0.035 + 0.1 * front)).exp()
             } else {
-                (-(behind / 0.012).powi(2)).exp()
+                (-(behind / 0.01).powi(2)).exp()
             };
-            height = height.max(shape * (1.05 - front) * soft(front / RING_SPEED / 0.2));
+            let calm = (1.15 - 0.85 * front).clamp(0.0, 1.0);
+            height = height.max(shape * calm * soft(front / RING_SPEED / 0.12));
         }
         height.min(1.0)
     }
 
-    fn fronts(&self) -> Vec<f32> {
+    /// `far` is the distance of the farthest corner.
+    fn fronts(&self, far: f32) -> Fronts {
         let newest = (self.age / RING_EVERY).floor().max(0.0) as usize;
-        (newest.saturating_sub(RINGS.min(4))..=newest)
+        let rings: Vec<f32> = (newest.saturating_sub(8)..=newest)
             .map(|ring| (self.age - ring as f32 * RING_EVERY) * RING_SPEED)
-            .filter(|front| *front > 0.0 && *front < 1.05)
-            .collect()
-    }
-
-    /// The water's height by distance, looked up instead of worked out for every pixel.
-    fn heights(&self) -> Vec<f32> {
-        let fronts = self.fronts();
-        (0..=STEPS).map(|n| self.ring(&fronts, n as f32 / STEPS as f32 * REACH)).collect()
+            .filter(|front| *front > 0.0 && *front < RING_END)
+            .collect();
+        let past = far + 1.2 * EDGE;
+        Fronts {
+            heights: (0..=STEPS).map(|n| Self::ring(&rings, n as f32 / STEPS as f32 * REACH)).collect(),
+            spread: self.spread.map(|t| glide(t * 0.75) / glide(0.75) * past),
+            out: (self.out > 0.0).then(|| (1.0 - (1.0 - self.out).powi(2)) * past),
+        }
     }
 
     /// How a pixel is painted: `None` where the page shows, else how much ink it has, in 24ths.
-    fn pixel(&self, heights: &[f32], distance: f32, from_link: f32, order: f32) -> Option<u8> {
-        if let Some((_, reach)) = self.spread {
-            let come = taken(reach, from_link);
+    fn pixel(&self, fronts: &Fronts, distance: f32, order: f32) -> Option<u8> {
+        let outside = distance.max(0.0);
+        if let Some(reach) = fronts.spread {
+            let come = taken(reach, outside);
             if come <= order {
                 return None;
             }
@@ -527,12 +579,14 @@ impl Field {
             }
         }
         let mut ink: f32 = 0.0;
-        let height = heights[((distance / REACH * STEPS as f32) as usize).min(STEPS)];
-        if height * 0.72 > order {
-            ink = (0.07 + 0.27 * height) * (1.0 - soft(self.out * 2.0));
+        if distance > -0.004 {
+            let height = fronts.heights[((outside / REACH * STEPS as f32) as usize).min(STEPS)];
+            if height * 0.78 > order {
+                ink = (0.08 + 0.3 * height) * (1.0 - soft(self.out * 2.0));
+            }
         }
-        if self.out > 0.0 {
-            let gone = taken((1.0 - (1.0 - self.out).powf(2.2)) * 1.32, distance);
+        if let Some(front) = fronts.out {
+            let gone = taken(front, outside);
             if gone > order {
                 return None;
             }
@@ -554,9 +608,14 @@ impl Field {
             return;
         }
         let half = (wide * wide + high * high).sqrt() / 2.0;
+        let bar = Outline::of(self.bar, self.round, scale * crate::scale::current());
+        let far = [[0.0, 0.0], [wide, 0.0], [0.0, high], [wide, high]]
+            .iter()
+            .map(|[x, y]| bar.distance(*x, *y) / half)
+            .fold(0.0, f32::max);
         let shades: Vec<Hsla> =
             (0..=24).map(|n| mix_color(self.ground, self.ink, n as f32 / 24.0 * 0.52)).collect();
-        let heights = self.heights();
+        let fronts = self.fronts(far);
         let whole = self.spread.is_none() && self.out <= 0.0;
         let mut quad = |x0: f32, x1: f32, y: f32, tall: f32, color: Hsla| {
             let at = |v: f32| gpui::px(v / scale);
@@ -574,19 +633,15 @@ impl Field {
         }
         let (columns, rows) = ((wide / CELL).ceil() as usize, (high / CELL).ceil() as usize);
         let orders: Vec<f32> = (0..64).map(|n| threshold(n % 8, n / 8)).collect();
-        let link = self.spread.map_or([0.0; 2], |(at, _)| [at[0] * scale, at[1] * scale]);
         for row in 0..rows {
             let y = row as f32 * CELL;
-            let (dy, ly) = (y + CELL / 2.0 - high / 2.0, y + CELL / 2.0 - link[1]);
             let mut run: Option<(usize, u8)> = None;
             for column in 0..=columns {
                 let shade = (column < columns)
                     .then(|| {
                         let x = (column as f32 + 0.5) * CELL;
-                        let (dx, lx) = (x - wide / 2.0, x - link[0]);
-                        let distance = (dx * dx + dy * dy).sqrt() / half;
-                        let from_link = if self.spread.is_some() { (lx * lx + ly * ly).sqrt() / half } else { 0.0 };
-                        self.pixel(&heights, distance, from_link, orders[(row % 8) * 8 + column % 8])
+                        let distance = bar.distance(x, y + CELL / 2.0) / half;
+                        self.pixel(&fronts, distance, orders[(row % 8) * 8 + column % 8])
                     })
                     .flatten()
                     // The whole ground is painted at once while all of it shows.
@@ -655,44 +710,50 @@ pub fn layer(c: &Chrome, page: Rect, cut: &SearchCut, mark: AnyElement, now: Ins
     let out = cut.out.map_or(0.0, |at| share(at, now, cut.leaving()));
     let leaving = 1.0 - soft(share(cut.started, now, LEAVE));
     let age = now.saturating_duration_since(cut.started).as_secs_f32();
-    let field = Field {
-        // The box falls in first; the cover comes over a page first; a box that glides away leaves the middle at once.
-        age: age - if cut.searches() { 0.1 } else { 0.16 },
-        spread: match cut.from {
-            From::Link { at, .. } if share(cut.started, now, SPREAD) < 1.0 => {
-                let reach = glide(share(cut.started, now, SPREAD) * 0.75) * 2.3;
-                Some((at.map(|v| v * crate::scale::current()), reach))
-            }
-            _ => None,
-        },
-        out,
-        ground,
-        ink: if ground.l > 0.5 { hex(0x4A5A86) } else { hex(0xB0BEE2) },
-    };
-    let shape = match &cut.from {
+    // What the page comes from, as it is now, and how it is drawn, if it is still there.
+    let (bar, round, shape) = match &cut.from {
         From::Search { bar, words } => {
             let start = start_box(c, *bar);
             let t = glide(share(cut.started, now, GLIDE));
             let at = cut.field(start, c.p.dark, now);
             // Exactly on the page's own by now: it can stay until the page around it is there.
-            let stays = 1.0 - soft((out - 0.55) / 0.3);
-            Some(boxed(c, at, words, start.text_y - bar.y, leaving, 1.0 - t).opacity(stays))
+            let stays = 1.0 - soft((out - 0.45) / 0.3);
+            let drawn = boxed(c, at, words, start.text_y - bar.y, leaving, 1.0 - t).opacity(stays);
+            (at.place, at.round, Some(drawn))
         }
-        From::Address { bar, text } if !cut.calm => {
+        From::Address { bar, text } => {
             let start = start_box(c, *bar);
             let t = soft(share(cut.started, now, FALL));
-            let drop = Rect::new(page.w / 2.0 - 20.0, page.h / 2.0 - 4.0, 40.0, 8.0);
+            let tall = crate::omnibox::view::HERO_ROW;
+            let slim = Rect::new(bar.x, bar.y + (bar.h - tall) / 2.0, bar.w, tall);
             let mut at = start;
-            at.place = mix_rect(start.place, drop, t);
-            at.round = mix(start.round, 4.0, t);
-            at.text_x += at.place.x - start.place.x;
+            at.place = mix_rect(start.place, slim, t);
+            at.round = mix(start.round, tall / 2.0, t);
             at.text_y += at.place.y - start.place.y;
-            (t < 1.0).then(|| {
-                boxed(c, at, text, start.text_y - bar.y, leaving, 1.0 - t).opacity(1.0 - soft((t - 0.5) * 2.0))
-            })
+            // The page grows out of the bar: the bar goes into it first.
+            let drawn = boxed(c, at, text, start.text_y - bar.y, leaving, 1.0).opacity(1.0 - soft(out / 0.25));
+            (at.place, at.round, Some(drawn))
         }
-        _ => None,
+        From::Link { at, .. } => (*at, 14.0, None),
+        From::Nowhere => {
+            let (w, h) = (crate::ntp::bar_width(page.w), crate::omnibox::view::HERO_ROW);
+            (Rect::new((page.w - w) / 2.0, (page.h - h) / 2.0, w, h), h / 2.0, None)
+        }
     };
+    let spread = matches!(cut.from, From::Link { .. })
+        .then(|| share(cut.started, now, SPREAD))
+        .filter(|spread| *spread < 1.0);
+    let field = Field {
+        bar,
+        round,
+        // The cover comes over a page first.
+        age: age - if spread.is_some() || matches!(cut.from, From::Link { .. }) { 0.12 } else { 0.0 },
+        spread,
+        out,
+        ground,
+        ink: if ground.l > 0.5 { hex(0x4A5A86) } else { hex(0xB0BEE2) },
+    };
+    let shape = shape.filter(|_| !cut.calm || cut.searches());
     let pixels = if cut.calm {
         div().absolute().inset_0().bg(ground).opacity(1.0 - soft(out)).into_any_element()
     } else {
@@ -742,7 +803,8 @@ mod tests {
     }
 
     fn field(age: f32, out: f32) -> Field {
-        Field { age, spread: None, out, ground: gpui::black(), ink: gpui::white() }
+        let bar = Rect::new(100.0, 20.0, 400.0, 50.0);
+        Field { bar, round: 25.0, age, spread: None, out, ground: gpui::black(), ink: gpui::white() }
     }
 
     #[test]
@@ -801,10 +863,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pressed_link_says_where_it_is() {
+        let answer = json!({"wide": 768, "at": [100, 50, 200, 20]});
+        assert_eq!(link_place(&answer, 1536.0), Some(Rect::new(188.0, 92.0, 424.0, 56.0)));
+        assert_eq!(link_place(&json!({"wide": 768, "at": null}), 1536.0), None);
+        assert_eq!(link_place(&json!({"wide": 768, "at": [0, 0, 760, 20]}), 1536.0), None);
+    }
+
+    #[test]
     fn it_never_stays() {
         let start = Instant::now();
         let ms = after(start);
-        let link = SearchCut::link(TabId::new("t"), "https://a.org/x", [10.0, 10.0], Some(1.0), start);
+        let link = SearchCut::link(TabId::new("t"), "https://a.org/x", Rect::new(10.0, 10.0, 90.0, 20.0), Some(1.0), start);
         let mut stopped = made(link, start);
         assert_eq!(stopped.leaves(), Some(1.0));
         stopped.cancel(ms(500));
@@ -825,25 +895,37 @@ mod tests {
     }
 
     #[test]
-    fn the_page_comes_out_of_the_middle_and_all_of_it_comes() {
-        let shows = |field: Field, distance: f32| field.pixel(&field.heights(), distance, 0.0, 0.5).is_none();
-        assert!(!shows(field(2.0, 0.0), 0.0), "covered while it loads");
-        assert!(shows(field(2.0, 0.3), 0.05) && !shows(field(2.0, 0.3), 0.95), "the middle first");
+    fn the_rings_have_the_shape_of_the_bar() {
+        let bar = Outline::of(Rect::new(100.0, 20.0, 400.0, 50.0), 25.0, 1.0);
+        assert_eq!(bar.distance(300.0, 20.0), 0.0, "on its upper edge");
+        assert_eq!(bar.distance(300.0, 100.0), 30.0);
+        assert_eq!(bar.distance(540.0, 45.0), 40.0, "as far beside its round end");
+        assert!(bar.distance(300.0, 45.0) < 0.0, "inside");
+        let square = Outline::of(Rect::new(0.0, 0.0, 40.0, 10.0), 99.0, 2.0);
+        assert_eq!(square.round, 10.0, "no rounder than it is high");
+    }
+
+    #[test]
+    fn the_page_grows_out_of_the_bar_and_all_of_it_comes() {
+        let far = 1.6;
+        let shows = |field: Field, distance: f32| field.pixel(&field.fronts(far), distance, 0.5).is_none();
+        assert!(!shows(field(2.0, 0.0), -0.1), "covered while it loads");
+        assert!(shows(field(2.0, 0.3), -0.1) && shows(field(2.0, 0.3), 0.05), "the bar first");
+        assert!(!shows(field(2.0, 0.3), far));
+        let last = field(2.0, 1.0);
         for n in 0..64 {
             let order = threshold(n % 8, n / 8);
-            let last = field(2.0, 1.0);
-            assert!(last.pixel(&last.heights(), 1.0, 0.0, order).is_none(), "nothing is left in the corners");
+            assert!(last.pixel(&last.fronts(far), far, order).is_none(), "nothing is left in the corners");
         }
     }
 
     #[test]
     fn a_cover_from_a_link_reaches_every_corner() {
-        let reach = glide(0.75) * 2.3;
-        let far = Field { spread: Some(([0.0, 0.0], reach)), ..field(0.0, 0.0) };
+        let at = |spread: f32| Field { spread: Some(spread), ..field(0.0, 0.0) };
         for n in 0..64 {
-            assert!(far.pixel(&far.heights(), 1.0, 2.0, threshold(n % 8, n / 8)).is_some());
+            let order = threshold(n % 8, n / 8);
+            assert!(at(1.0).pixel(&at(1.0).fronts(1.6), 1.6, order).is_some());
         }
-        let near = Field { spread: Some(([0.0, 0.0], 0.0)), ..field(0.0, 0.0) };
-        assert!(near.pixel(&near.heights(), 0.5, 0.0, 0.01).is_none(), "nothing is covered before it starts");
+        assert!(at(0.0).pixel(&at(0.0).fronts(1.6), 0.5, 0.01).is_none(), "nothing is covered before it starts");
     }
 }

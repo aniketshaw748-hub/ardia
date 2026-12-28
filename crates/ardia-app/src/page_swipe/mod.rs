@@ -34,7 +34,7 @@ fn swipes() -> &'static Mutex<PageSwipes> {
     SWIPES.get_or_init(|| Mutex::new(PageSwipes::default()))
 }
 
-fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
+pub(crate) fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
     static COORDINATOR: OnceLock<Weak<AppCoordinator>> = OnceLock::new();
     &COORDINATOR
 }

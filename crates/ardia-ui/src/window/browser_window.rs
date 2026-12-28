@@ -3953,24 +3953,30 @@ impl BrowserWindowView {
         if !tab.live.loading || tab.id != was || self.search_cut.is_some() || self.reduce_motion(cx) {
             return;
         }
+        let page = self.layout_page.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
+        let press = self.host.last_press(&tab.id);
+        let link = press.as_ref().and_then(|press| crate::window::search_cut::link_place(press, page.w));
         let (url, leaves) = if other_site(&left, &tab.url) && !tab.live.can_go_forward {
             // The new page is there, not painted yet. Going back leaves pages ahead; that is quick, and stays as it is.
             (tab.url.clone(), None)
-        } else if !was_loading && let Some(press) = self.host.last_press(&tab.id) {
+        } else if !was_loading && let Some(press) = &press {
             let over = press.get("to").and_then(|to| to.as_str()).unwrap_or_default();
             if !other_site(&tab.url, over) {
                 return;
             }
-            (over.to_owned(), crate::window::search_cut::born(&press))
+            (over.to_owned(), crate::window::search_cut::born(press))
         } else {
             return;
         };
-        let page = self.layout_page.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
         let zoom = f64::from(crate::scale::current());
-        let middle = [page.w / 2.0, page.h / 2.0];
-        let at = self.host.pointer_in_page(&tab.id).map_or(middle, |(x, y)| {
-            let (x, y) = ((x / zoom) as f32, (y / zoom) as f32);
-            [x.clamp(0.0, page.w), y.clamp(0.0, page.h)]
+        // Without a link to come out of, a bar around the pointer, or in the middle.
+        let at = link.unwrap_or_else(|| {
+            let middle = (page.w / 2.0, page.h / 2.0);
+            let (x, y) = self.host.pointer_in_page(&tab.id).map_or(middle, |(x, y)| {
+                let (x, y) = ((x / zoom) as f32, (y / zoom) as f32);
+                (x.clamp(0.0, page.w), y.clamp(0.0, page.h))
+            });
+            Rect::new(x - 150.0, y - 24.0, 300.0, 48.0)
         });
         let now = crate::sidebar::motion_clock::now();
         self.run_cut(SearchCut::link(tab.id.clone(), &url, at, leaves, now), page.w, now, cx);

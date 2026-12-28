@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use ardia_theme::tokens::{radius, space};
-use gpui::{AnyElement, FontWeight, SharedString, div, prelude::*};
+use gpui::{AnyElement, FontWeight, SharedString, deferred, div, prelude::*};
 
 use super::{
     CapsuleFrame, ICON, LIST_FAVICON, LIST_PAD, LIST_ROW, LIST_WIDTH, SwipeItem, SwipeOverlay,
@@ -91,7 +91,7 @@ impl SwipeOverlay {
                 this.child(self.destination_list(c, items, selected, list, scale, now))
             });
         let clip = shadow_clip(left, top, w, h, pane.w, pane.h)?;
-        Some(
+        let capsule = {
             div()
                 .absolute()
                 .left(px(pane.x + clip.x))
@@ -109,8 +109,9 @@ impl SwipeOverlay {
                         .h(px(h))
                         .child(surface),
                 )
-                .into_any_element(),
-        )
+        };
+        // Above the page on a surface of its own: cutting the page's window on every frame stutters.
+        Some(deferred(capsule).beyond_window().into_any_element())
     }
 
     fn destination_list(
