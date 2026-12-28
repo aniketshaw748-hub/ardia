@@ -190,6 +190,10 @@ pub struct BrowserWindowView {
     pub(crate) pager: ProfilePager,
     focus_tab: Option<TabId>,
     new_tab_linger: crate::window::new_tab_linger::NewTabLinger,
+    search_cut: Option<crate::window::search_cut::SearchCut>,
+    search_cut_task: Option<gpui::Task<()>>,
+    hero_seen: Option<crate::ntp::HeroSeen>,
+    cover_seen: Option<TabId>,
     ntp_reveal: crate::window::ntp_reveal::NtpReveal,
     glow_end_task: Option<(Instant, Task<()>)>,
     page_focus: Option<PageFocusWait>,
@@ -619,6 +623,10 @@ impl BrowserWindowView {
             pager: ProfilePager::default(),
             focus_tab: None,
             new_tab_linger: Default::default(),
+            search_cut: None,
+            search_cut_task: None,
+            hero_seen: None,
+            cover_seen: None,
             ntp_reveal: Default::default(),
             glow_end_task: None,
             page_focus: None,
@@ -3863,6 +3871,7 @@ impl BrowserWindowView {
         {
             cx.notify();
         }
+        self.cover_new_page(active_tab.as_deref(), cx);
         let active = active_tab.map(|tab| tab.id.clone());
         self.new_tab_linger.follow(
             &self.state,
@@ -3872,6 +3881,89 @@ impl BrowserWindowView {
             |v| &mut v.new_tab_linger,
             cx,
         );
+    }
+
+    /// The start page gives way to `address`, opening in `tab`: see [`crate::window::search_cut`].
+    pub(crate) fn cut_to_result(
+        &mut self,
+        tab: &TabId,
+        address: &str,
+        engine: &str,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::window::search_cut::{SearchCut, searched_words};
+        let web = address.starts_with("http://") || address.starts_with("https://");
+        let Some(seen) = self.hero_seen.filter(|_| web) else {
+            return;
+        };
+        let words = searched_words(address, engine).filter(|_| !self.reduce_motion(cx));
+        let started = crate::sidebar::motion_clock::now();
+        let cut = SearchCut::new(tab.clone(), address, words, seen.bar, started);
+        self.run_cut(cut, seen.page.w, started, cx);
+    }
+
+    /// A page that opens in front, still loading, is covered until it has painted: its first frame is empty and white.
+    fn cover_new_page(&mut self, active: Option<&Tab>, cx: &mut Context<Self>) {
+        let id = active.map(|tab| tab.id.clone());
+        if self.cover_seen == id {
+            return;
+        }
+        self.cover_seen = id;
+        let web = |url: &str| url.starts_with("http://") || url.starts_with("https://");
+        let Some(tab) = active.filter(|tab| {
+            // A tab is shown a moment before it is known to be loading.
+            let age = ardia_state::store::now_ms() - tab.created_at;
+            web(&tab.url)
+                && (age < JUST_OPENED_MS || age < NEW_PAGE_MS && tab.live.loading)
+                && self.search_cut.as_ref().is_none_or(|cut| cut.tab != tab.id)
+        }) else {
+            return;
+        };
+        let started = crate::sidebar::motion_clock::now();
+        let cut = crate::window::search_cut::SearchCut::plain(tab.id.clone(), &tab.url, started);
+        self.run_cut(cut, 1.0, started, cx);
+    }
+
+    fn run_cut(
+        &mut self,
+        cut: crate::window::search_cut::SearchCut,
+        width: f32,
+        started: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::window::search_cut::{ASK_EVERY, FirstLook, PATIENCE};
+        let tab = cut.tab.clone();
+        self.search_cut = Some(cut);
+        self.search_cut_task = Some(cx.spawn(async move |view, cx| {
+            loop {
+                let Ok(answer) = view.update(cx, |view, _| view.host.first_look(tab.clone())) else {
+                    return;
+                };
+                let answer = answer.await.ok().flatten();
+                let done = view.update(cx, |view, cx| {
+                    let now = crate::sidebar::motion_clock::now();
+                    let Some(cut) = view.search_cut.as_mut().filter(|cut| cut.tab == tab) else {
+                        return true;
+                    };
+                    let late = now.saturating_duration_since(started) >= PATIENCE;
+                    if let Some(look) =
+                        answer.and_then(|answer| FirstLook::read(&answer, width))
+                    {
+                        cut.painted(look, now);
+                    }
+                    let done = cut.has_painted() || late;
+                    if done {
+                        cx.notify();
+                    }
+                    done
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+                cx.background_executor().timer(ASK_EVERY).await;
+            }
+        }));
+        cx.notify();
     }
 
     fn restore_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5339,6 +5431,10 @@ pub fn peek_page_of(page: Rect, toolbar_lift: f32) -> Rect {
 #[cfg(feature = "preview")]
 pub use super::preview_hooks::{PreviewAlert, PreviewPill};
 
+/// A tab opened longer ago than this is no new page.
+const NEW_PAGE_MS: i64 = 1500;
+const JUST_OPENED_MS: i64 = 300;
+
 impl Render for BrowserWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.root_draw.read(cx);
@@ -5602,12 +5698,20 @@ impl BrowserWindowView {
             .filter(|tab| !crate::window::frozen_page::is_frozen(tab))
             .and_then(|_| self.host.frozen_picture(&self.window_id));
         let capture_scene = self.sync_capture(layout.page(), window, cx);
+        let cut_over = self.search_cut.as_mut().is_some_and(|cut| {
+            active_id.as_ref().is_none_or(|tab| *tab != cut.tab) || !cut.step(now)
+        });
+        if cut_over {
+            self.search_cut = None;
+            self.search_cut_task = None;
+        }
         let toolbar_gliding = toolbar_moving
             && crate::content::auto_hide::with_motion(&self.window_id, |m| m.gliding(now));
         let dock_moving = self.dock_moving(now);
         if toolbar_gliding
             || self.peek.running(now)
             || self.captions.running(now)
+            || self.search_cut.as_ref().is_some_and(|cut| cut.moving(now))
             || crate::sidebar::pager::settling(self.window_id.as_str())
         {
             window.request_interactive_frame();
@@ -6301,6 +6405,17 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        if let Some(shown) = chrome.active.filter(|tab| is_new_tab_page(Some(tab))) {
+            let _ = shown;
+            self.hero_seen = Some(crate::ntp::hero_seen(&chrome, page, &self.panel));
+        }
+        let search_cut = self.search_cut.as_ref().zip(chrome.active).map(|(cut, tab)| {
+            let mark = match self.hero_seen.filter(|_| cut.from_start_page) {
+                Some(seen) => crate::ntp::mark_alone(&chrome, tab, seen.mark),
+                None => div().into_any_element(),
+            };
+            crate::window::search_cut::layer(&chrome, page, cut, mark, now)
+        });
         let window_buttons = crate::window::caption_peek::window_buttons(
             &chrome,
             control_platform,
@@ -6571,6 +6686,7 @@ impl BrowserWindowView {
                     strip_cover,
                 ))
             })
+            .children(search_cut)
             .children(corner_captions)
             .children(window_buttons)
             .when(downloads_open || downloads_appear > 0.0, |this| {

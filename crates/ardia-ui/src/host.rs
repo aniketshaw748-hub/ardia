@@ -610,6 +610,17 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         None
     }
 
+    /// What the page says about its first picture (`first_look.js`): whether it has painted, its ground and its search box.
+    fn first_look(
+        &self,
+        tab_id: TabId,
+    ) -> futures::channel::oneshot::Receiver<Option<serde_json::Value>> {
+        let _ = tab_id;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let _ = tx.send(None);
+        rx
+    }
+
     fn page_draw_state(
         &self,
         tab_id: TabId,

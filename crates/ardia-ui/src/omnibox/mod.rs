@@ -626,6 +626,10 @@ impl CommandPanel {
         !self.result.items.is_empty()
     }
 
+    pub fn shown_rows(&self) -> usize {
+        self.result.items.len()
+    }
+
     fn reset_bar(&mut self) {
         self.pending_index = None;
         self.typed.clear();

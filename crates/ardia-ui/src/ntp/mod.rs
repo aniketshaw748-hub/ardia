@@ -442,6 +442,32 @@ fn incognito_heading(c: &Chrome, bar: Rect) -> AnyElement {
         .into_any_element()
 }
 
+/// The start page's box and picture in the page's own coordinates, as they were last drawn, for what takes over from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeroSeen {
+    pub page: Rect,
+    pub bar: Rect,
+    pub mark: Rect,
+}
+
+pub fn hero_seen(c: &Chrome, page: Rect, panel: &CommandPanel) -> HeroSeen {
+    use crate::omnibox::{Variant::Hero, view};
+    let rows = panel.shown_rows();
+    let at = hero_geometry(c, page, rows > 0);
+    let own = |rect: Rect| Rect::new(rect.x - page.x, rect.y - page.y, rect.w, rect.h);
+    let height = view::panel_height(c, Hero, view::list_height(c, Hero, rows));
+    HeroSeen {
+        page,
+        bar: Rect { h: height, ..own(at.bar) },
+        mark: own(at.mark),
+    }
+}
+
+/// The start page's picture alone, where it was.
+pub(crate) fn mark_alone(c: &Chrome, tab: &Tab, at: Rect) -> AnyElement {
+    mark(c, tab, at, Rect::new(0.0, 0.0, 0.0, 0.0))
+}
+
 pub fn new_tab_page(c: &Chrome, page: Rect, tab: &Tab, panel: Option<&CommandPanel>) -> AnyElement {
     crate::chrome_slots::compose(
         crate::chrome_slots::SlotId::NewTabRoot,

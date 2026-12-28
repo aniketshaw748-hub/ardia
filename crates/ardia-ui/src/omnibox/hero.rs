@@ -460,6 +460,8 @@ impl BrowserWindowView {
                         .shown_peek(self.window_id.as_str())
                         .map(|peek| NewTabTarget::Into(peek.tab_id.clone()))
                 });
+                let engine = self.state.default_search_engine().url;
+                let going_to = self.panel.is_hero().then(|| resolve_input(&url, &engine));
                 if !self.panel.is_hero() {
                     self.close_panel(window, cx);
                 }
@@ -467,6 +469,9 @@ impl BrowserWindowView {
                     self.open_typed(url, Destination::of(target, false), window, cx)
                 {
                     self.host.note_bar_load(&loaded);
+                    if let Some(address) = going_to {
+                        self.cut_to_result(&loaded, &address, &engine, cx);
+                    }
                 }
             }
             Disposition::NewTab => {

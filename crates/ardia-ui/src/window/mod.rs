@@ -30,6 +30,7 @@ pub mod lost_screen;
 pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;
+pub mod search_cut;
 pub mod ntp_reveal;
 pub mod overlay_layers;
 pub mod overlay_stage;

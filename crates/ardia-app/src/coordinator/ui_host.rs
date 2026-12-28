@@ -113,6 +113,18 @@ impl UiHost for AppCoordinator {
         }
     }
 
+    fn first_look(
+        &self,
+        tab_id: TabId,
+    ) -> futures::channel::oneshot::Receiver<Option<serde_json::Value>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let reply = self.evaluate_page(&tab_id, include_str!("first_look.js"));
+        self.spawn(async move {
+            let _ = tx.send(reply.await);
+        });
+        rx
+    }
+
     fn page_draw_state(
         &self,
         tab_id: TabId,
