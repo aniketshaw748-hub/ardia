@@ -19,5 +19,8 @@ pub(super) fn prepare(
 }
 
 pub(super) fn show_on_taskbar(file: Option<PathBuf>) {
+    if crate::app_icon_choice::changes_the_bundle() {
+        super::shortcuts::show(file.clone());
+    }
     gpui_platform::windows_use_taskbar_icon_file(file);
 }

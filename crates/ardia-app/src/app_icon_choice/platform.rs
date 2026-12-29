@@ -12,6 +12,10 @@ use crate::control_scope::{ControlScope, PerScope};
 #[path = "taskbar.rs"]
 mod taskbar;
 
+#[cfg(windows)]
+#[path = "shortcuts.rs"]
+mod shortcuts;
+
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(not(windows), path = "linux.rs")]
 mod backend;

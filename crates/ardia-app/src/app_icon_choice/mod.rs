@@ -28,12 +28,36 @@ macro_rules! art {
 pub const DEFAULT_ARTWORK: &[u8] =
     include_bytes!("../../resources/AppIcon.appiconset/icon_128x128_2x.png");
 
-pub static VARIANTS: [Variant; 14] = [
+pub static VARIANTS: [Variant; 18] = [
     Variant {
         id: "default",
         name: "Default",
         flat: false,
         artwork: None,
+    },
+    Variant {
+        id: "eclipse",
+        name: "Eclipse",
+        flat: false,
+        artwork: art!("eclipse"),
+    },
+    Variant {
+        id: "arch",
+        name: "Arch",
+        flat: false,
+        artwork: art!("arch"),
+    },
+    Variant {
+        id: "ripple",
+        name: "Ripple",
+        flat: false,
+        artwork: art!("ripple"),
+    },
+    Variant {
+        id: "pointer",
+        name: "Pointer",
+        flat: false,
+        artwork: art!("pointer"),
     },
     Variant {
         id: "midnight",
@@ -293,19 +317,37 @@ pub(crate) fn show_default() {
     }
 }
 
-pub const TASKBAR_ICON_SIDES: [u32; 7] = [16, 20, 24, 32, 48, 64, 256];
+pub const TASKBAR_ICON_SIDES: [u32; 9] = [16, 20, 24, 30, 32, 40, 48, 64, 256];
+
+/// Up to this side a taskbar icon uses the closer drawing, when there is one.
+const SMALL_ICON_SIDE: u32 = 48;
+
+/// The same mark, larger in its tile, for the sizes where the whole drawing would be too fine.
+fn small_artwork(id: &str) -> Option<&'static [u8]> {
+    match id {
+        "eclipse" => art!("eclipse-small"),
+        "arch" => art!("arch-small"),
+        "ripple" => art!("ripple-small"),
+        "pointer" => art!("pointer-small"),
+        _ => None,
+    }
+}
 
 pub fn taskbar_ico(id: &str) -> Option<Vec<u8>> {
     use image::codecs::ico::{IcoEncoder, IcoFrame};
 
     let artwork = VARIANTS.iter().find(|variant| variant.id == id)?.artwork?;
-    let source = image::load_from_memory_with_format(artwork, image::ImageFormat::Png)
-        .ok()?
-        .to_rgba8();
+    let decoded = |bytes| {
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png);
+        Some(image.ok()?.to_rgba8())
+    };
+    let source = decoded(artwork)?;
+    let close = small_artwork(id).and_then(decoded);
     let frames = TASKBAR_ICON_SIDES
         .iter()
         .map(|side| {
-            let frame = shrink_premultiplied(&source, *side);
+            let drawing = close.as_ref().filter(|_| *side <= SMALL_ICON_SIDE);
+            let frame = shrink_premultiplied(drawing.unwrap_or(&source), *side);
             IcoFrame::as_png(frame.as_raw(), *side, *side, image::ColorType::Rgba8.into())
         })
         .collect::<Result<Vec<_>, _>>()

@@ -14,6 +14,7 @@ use crate::content::toolbar::is_new_tab_page;
 use crate::msg::Msg;
 use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::frame::Variant;
+use crate::omnibox::pinned_site::leaves_pinned_site;
 use crate::omnibox::view::field_style;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg};
 use crate::primitives::text_input::{InputEvent, SubmitKind};
@@ -312,6 +313,18 @@ impl BrowserWindowView {
                 }
                 Outcome::Stay
             }
+            PanelMsg::Clear => {
+                self.panel
+                    .input
+                    .update(cx, |input, cx| input.set_text("", false, cx));
+                crate::primitives::text_input::focus_input(&self.panel.input, window, cx);
+                let edit = crate::primitives::text_input::Edit {
+                    deleting: true,
+                    inserted: 0,
+                };
+                self.panel_input(&InputEvent::Changed { edit }, window, cx);
+                Outcome::Stay
+            }
             PanelMsg::SiteControls => {
                 self.dismiss_bar(window, cx);
                 self.emit
@@ -455,12 +468,17 @@ impl BrowserWindowView {
         self.note_typed_redirect_chosen(&url);
         match disposition {
             Disposition::Current => {
+                let engine = self.state.default_search_engine().url;
                 let target = self.panel.new_tab.clone().or_else(|| {
                     self.state
                         .shown_peek(self.window_id.as_str())
                         .map(|peek| NewTabTarget::Into(peek.tab_id.clone()))
                 });
-                let engine = self.state.default_search_engine().url;
+                let target = target.or_else(|| {
+                    let pinned = self.active_tab()?;
+                    leaves_pinned_site(&pinned, &resolve_input(&url, &engine))
+                        .then_some(NewTabTarget::List)
+                });
                 let going_to = self.panel.is_hero().then(|| resolve_input(&url, &engine));
                 if !self.panel.is_hero() {
                     self.close_panel(window, cx);

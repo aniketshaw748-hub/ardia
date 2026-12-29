@@ -709,6 +709,17 @@ impl LittleArdiaWindowView {
                 }
                 Outcome::Stay
             }
+            PanelMsg::Clear => {
+                let input = self.panel.input.clone();
+                input.update(cx, |input, cx| input.set_text("", false, cx));
+                crate::primitives::text_input::focus_input(&input, window, cx);
+                let edit = crate::primitives::text_input::Edit {
+                    deleting: true,
+                    inserted: 0,
+                };
+                self.on_panel_input(&input, &InputEvent::Changed { edit }, window, cx);
+                Outcome::Stay
+            }
             PanelMsg::AddMenu(_)
             | PanelMsg::SwitchTo(_)
             | PanelMsg::OpenFile

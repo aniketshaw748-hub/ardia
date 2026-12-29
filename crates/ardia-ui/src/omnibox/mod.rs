@@ -9,6 +9,7 @@ pub mod key_loss;
 pub mod labels;
 pub mod motion;
 pub mod organize;
+pub mod pinned_site;
 pub mod provider_queries;
 pub mod pulse;
 mod selection;
@@ -162,6 +163,7 @@ pub enum PanelMsg {
     OpenFile,
     Dictate,
     SiteControls,
+    Clear,
     RowsHovered(bool),
     Copying,
 }

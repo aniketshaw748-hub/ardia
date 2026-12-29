@@ -607,6 +607,17 @@ fn site_controls_button(c: &Chrome) -> AnyElement {
         .into_any_element()
 }
 
+fn clear_button(c: &Chrome) -> AnyElement {
+    let emit = c.emit.clone();
+    IconButton::new("command-clear", Icon::XMark, c.p)
+        .square(SITE_CONTROLS_BOX, SITE_CONTROLS_BOX / 2.0)
+        .glyph(SITE_CONTROLS_GLYPH)
+        .color(c.p.text_secondary)
+        .tooltip("Clear", c.p)
+        .on_click(move |_, window, cx| emit.send(Msg::Panel(PanelMsg::Clear), window, cx))
+        .into_any_element()
+}
+
 fn body(
     c: &Chrome,
     variant: Variant,
@@ -616,6 +627,7 @@ fn body(
     let panel = command.as_ref().map(|(panel, _)| *panel);
     let hero = variant.hero();
     let dropdown = variant == Variant::Dropdown;
+    let filled = panel.is_some_and(|panel| !panel.field_text().is_empty());
     let show_footer =
         !dropdown && !panel.is_some_and(|panel| panel.compact_at_start(&c.state.settings));
     let field = match command {
@@ -645,8 +657,10 @@ fn body(
         .child(leading_icon(c, variant, panel))
         .when_some(scope, |this, scope| this.child(scope_chip(c, scope, hero)))
         .child(field)
+        .when(filled, |this| this.child(clear_button(c)))
         .when(
-            dropdown
+            !filled
+                && dropdown
                 && c.window.kind != WindowKind::LittleArdia
                 && c.active.is_some_and(|t| !t.url.is_empty()),
             |this| this.child(site_controls_button(c)),
