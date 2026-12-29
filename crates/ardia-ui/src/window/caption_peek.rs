@@ -1,5 +1,6 @@
 //! Minimise, maximise and close, out of the way: a panel that grows out of the window's right edge into the top corner when
-//! the pointer touches the top edge there. The same place whether the sidebar is open, hidden or peeking
+//! the pointer is there, or touches the top edge near it. Three sections share the panel, and the one under the pointer lights up
+//! whole. Over a page, `pointer/corner.rs` in ardia-app passes the pointer on. The same place whether the sidebar is open, hidden or peeking
 //! (ardia-browser/ardia#10579, #11541).
 //!
 //! The panel is shown above the page on a surface of its own (`Deferred::beyond_window`). Cutting a hole for it out of the page's
@@ -27,9 +28,8 @@ use crate::window::layout::Rect;
 use crate::window::motion::{Curve, Motion};
 use crate::window::place_at::PlaceAt;
 
-const PITCH: f32 = 34.0;
-/// Space beside the first and the last icon. It belongs to their buttons, so a push into the corner is a press on close.
-const PAD: f32 = 4.0;
+/// One section. They fill the panel side by side, so a push into the corner is a press on close.
+const PITCH: f32 = 46.0;
 const HEIGHT: f32 = 36.0;
 const CORNER: f32 = 12.0;
 const GLYPH: f32 = 13.0;
@@ -37,8 +37,8 @@ const GLYPH: f32 = 13.0;
 const WINDOW_CORNER: f32 = 8.0;
 /// Room around the panel on its surface, for the shadow and for growing a little too far.
 const ROOM: f32 = 36.0;
-const CHIP: [f32; 2] = [30.0, 28.0];
-const CHIP_CORNER: f32 = 8.0;
+/// The lines between the sections.
+const LINE: f32 = 0.07;
 /// How much lighter than a menu it is on dark, so it stands out from a dark page.
 const LIFT: f32 = 0.045;
 /// Where it comes out of the edge: a drop this high, level with the icons.
@@ -58,8 +58,14 @@ pub fn drawn_here(platform: Platform, spot: Spot) -> bool {
 }
 
 fn at_rest(width: f32, count: usize) -> Rect {
-    let wide = count as f32 * PITCH + 2.0 * PAD;
+    let wide = count as f32 * PITCH;
     Rect::new(width - wide, 0.0, wide, HEIGHT)
+}
+
+/// The corner that brings them in, as large as the panel, in points of the window.
+pub fn corner_size() -> (f32, f32) {
+    let zoom = crate::scale::current();
+    (3.0 * PITCH * zoom, HEIGHT * zoom)
 }
 
 fn part(shown: f32, from: f32, to: f32) -> f32 {
@@ -106,11 +112,11 @@ fn arrived(shown: f32, from_edge: usize) -> f32 {
 
 /// Whether the pointer is where the buttons should be out.
 fn wants_out(out: bool, x: f32, y: f32, width: f32) -> bool {
+    let pill = at_rest(width, 3);
     if out {
-        let pill = at_rest(width, 3);
         x >= pill.x - REACH && y < pill.bottom() + REACH
     } else {
-        x >= width - TRIGGER_WIDTH && y < TRIGGER_HEIGHT
+        x >= pill.x && y < pill.bottom() || x >= width - TRIGGER_WIDTH && y < TRIGGER_HEIGHT
     }
 }
 
@@ -284,12 +290,24 @@ pub(crate) fn window_buttons(
         );
     let buttons = controls.into_iter().enumerate().map(|(index, control)| {
         let there = arrived(shown, count - 1 - index);
-        let first = if index == 0 { PAD } else { 0.0 };
-        let left = rest.x + PAD + index as f32 * PITCH + (1.0 - there) * PITCH / 2.0;
-        let x = from(left - first);
-        let right = if index + 1 == count { rest.right() } else { from(left + PITCH) };
-        let cell = Rect::new(x - surface_x, 0.0, right - x, HEIGHT);
-        panel_button(control, cell, left - x, ink, closes_the_browser_window(c)).opacity(there)
+        let (first, last) = (index == 0, index + 1 == count);
+        let left = rest.x + index as f32 * PITCH;
+        // The panel grows a little too far; its first section goes along.
+        let x = if first { place_x.min(from(left)) } else { from(left) };
+        let right = if last { rest.right() } else { from(left + PITCH) };
+        let section = Section {
+            cell: Rect::new(x - surface_x, 0.0, right - x, HEIGHT),
+            icon: left - x + (1.0 - there) * PITCH / 2.0,
+            there,
+            // Until the panel has its shape, a section would stick out of it.
+            lit: part(shown, 0.75, 0.95),
+            corners: [
+                if last { top_right } else { 0.0 },
+                if first { bottom_left } else { 0.0 },
+            ],
+            line: !first,
+        };
+        panel_button(control, section, ink, closes_the_browser_window(c))
     });
     drawn.push(
         deferred(
@@ -307,11 +325,21 @@ pub(crate) fn window_buttons(
     drawn
 }
 
-/// One button: it takes presses up to the window's edges and lights a smaller chip around its icon.
+struct Section {
+    cell: Rect,
+    /// Where the icon's place starts in the cell; it slides in from the right.
+    icon: f32,
+    there: f32,
+    lit: f32,
+    /// Top right and bottom left.
+    corners: [f32; 2],
+    line: bool,
+}
+
+/// One section of the panel: all of it takes the press, and all of it lights up.
 fn panel_button(
     control: Control,
-    cell: Rect,
-    before: f32,
+    section: Section,
     ink: CaptionInk,
     close_with: CloseWith,
 ) -> gpui::Stateful<gpui::Div> {
@@ -327,17 +355,13 @@ fn panel_button(
     } else {
         ink.icon
     };
-    let chip = Rect::new(
-        before + (PITCH - CHIP[0]) / 2.0,
-        (HEIGHT - CHIP[1]) / 2.0,
-        CHIP[0],
-        CHIP[1],
-    );
+    let [top_right, bottom_left] = section.corners;
+    let place = Rect::new(section.icon, 0.0, PITCH, HEIGHT);
     let press_with = std::rc::Rc::clone(&close_with);
     let button = div()
         .id(name)
         .debug_selector(move || name.into())
-        .place_at(cell)
+        .place_at(section.cell)
         .group(name)
         .a11y_button(control.label())
         .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
@@ -351,13 +375,29 @@ fn panel_button(
             ardia_telemetry::counts::count("window_buttons_pressed");
             act(control, &close_with, window, cx);
         });
-    button.child(
+    let fill = div()
+        .id("fill")
+        .absolute()
+        .inset_0()
+        .rounded_tr(px(top_right))
+        .rounded_bl(px(bottom_left))
+        .opacity(section.lit)
+        .group_hover(name, move |style| style.bg(hover))
+        .group_active(name, move |style| style.bg(pressed));
+    let line = section.line.then(|| {
         div()
-            .id("chip")
-            .place_at(chip)
-            .rounded(px(CHIP_CORNER))
-            .group_hover(name, move |style| style.bg(hover))
-            .group_active(name, move |style| style.bg(pressed))
+            .absolute()
+            .left_0()
+            .top_0()
+            .h_full()
+            .w(px(1.0))
+            .bg(ink.icon.opacity(LINE * section.lit))
+    });
+    button.children(line).child(fill).child(
+        div()
+            .id("icons")
+            .place_at(place)
+            .opacity(section.there)
             .child(
                 div()
                     .id("icon")
@@ -387,12 +427,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_top_edge_near_the_corner_brings_them_in() {
+    fn the_corner_and_the_top_edge_near_it_bring_them_in() {
         let width = 1536.0;
         assert!(wants_out(false, 1535.0, 0.0, width), "a slam into the corner");
         assert!(wants_out(false, 1240.0, 1.0, width));
         assert!(!wants_out(false, 1200.0, 0.0, width), "the rest of the top edge is the page's");
-        assert!(!wants_out(false, 1500.0, 12.0, width), "so are the page's own corner buttons");
+        assert!(wants_out(false, 1500.0, 12.0, width), "the corner itself");
+        assert!(wants_out(false, 1400.0, 34.0, width), "all of where they will be");
+        assert!(!wants_out(false, 1380.0, 12.0, width) && !wants_out(false, 1500.0, 40.0, width));
     }
 
     #[test]
@@ -424,7 +466,7 @@ mod tests {
     #[test]
     fn what_reaches_the_windows_edge_is_whole_pixels_wide() {
         for dpi in [1.0, 1.25, 1.5, 1.75, 2.0] {
-            for x in [1390.0, 1426.3, 1497.9] {
+            for x in [1398.0, 1444.3, 1489.9] {
                 let at = on_pixel(x, dpi);
                 assert!(at <= x + 0.02 && x - at < 1.0 / dpi + 0.02);
                 assert!(((at * dpi).round() - at * dpi).abs() < 1e-2, "{x} at {dpi}");

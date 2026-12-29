@@ -13,7 +13,8 @@
 
 - **Searches and links open in one move.** The search bar glides to where the results page has its own bar, sends out a dithered
   ripple in its shape, and the page grows out of it. Links do the same from where you clicked. No white flash in between.
-- **Window buttons out of the way.** They grow out of the top right corner when the pointer gets there.
+- **Window buttons out of the way.** They come out when the pointer rests in the top right corner, as three full
+  sections. Over something you can click, like a site's account button, they stay away.
 - **Touchpad and mouse gestures on Windows.** Two fingers left to right goes back, right to left goes forward; keep them down for a
   list of earlier pages. Hold the right mouse button and draw to go back, reload, close or open tabs.
 - **Pinned tabs keep their site.** Another address typed over a pinned tab opens in a new tab.

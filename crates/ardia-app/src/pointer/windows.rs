@@ -1,5 +1,8 @@
 use std::time::Instant;
 
+#[path = "corner.rs"]
+mod corner;
+
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -76,6 +79,7 @@ pub fn shortcut_button(button: PointerButton) -> bool {
 }
 
 pub fn note(seen: &MSG, at: Instant) -> bool {
+    corner::note(seen);
     if crate::platform::mouse_gestures::note(seen) {
         return true;
     }
