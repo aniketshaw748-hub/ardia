@@ -1,0 +1,37 @@
+{
+  "manifest": 3,
+  "id": "t3-threads",
+  "name": "T3 Threads",
+  "version": "0.6.0",
+  "description": "Your T3 Code threads in the sidebar: read, reply, switch models and start new ones.",
+  "main": "src/main.ts",
+  "capabilities": {
+    "fs": true,
+    "storage": true,
+    "theme": true,
+    "tabs": true,
+    "browser": true,
+    "cdp": true,
+    "chrome": true,
+    "uiOverrides": true,
+    "net": [
+      "127.0.0.1"
+    ],
+    "worker": true
+  },
+  "contributes": {
+    "slots": [
+      {
+        "slot": "sidebar.layout",
+        "mode": "wrap",
+        "view": "src/dock.tsx"
+      },
+      {
+        "slot": "page.root",
+        "key": "t3-threads/chat",
+        "mode": "replace",
+        "view": "src/page.tsx"
+      }
+    ]
+  }
+}

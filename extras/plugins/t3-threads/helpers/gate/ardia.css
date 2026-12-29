@@ -1,0 +1,19 @@
+/* The chat in Ardia's own look. Colours are in look.json (T3's theme format, Ardia's values); this holds the shapes, the type
+   and the few places T3 draws differently. Numbers come from Ardia's source: 8 px controls, 12 px cards, 13 px text. */
+:root {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif !important;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace !important;
+  --glass-blur: 0px !important;
+  --ardia-popover: rgb(38 38 38);
+  --ardia-hairline: rgb(255 255 255 / 0.12);
+  --ardia-popover-shadow: 0 8px 18px rgb(0 0 0 / 0.45);
+}
+:root:not(.dark) {
+  --ardia-popover: rgb(255 255 255);
+  --ardia-hairline: rgb(0 0 0 / 0.14);
+  --ardia-popover-shadow: 0 8px 18px rgb(0 0 0 / 0.16);
+}
+/* The room for Ardia's window buttons, while they are on the page (ardia.js says when). */
+:root.wco {
+  --workspace-controls-right: 84px !important;
+}
