@@ -1,3 +1,52 @@
+<h1 align="center">Ardia, my build</h1>
+
+<p align="center">
+  An unofficial fork of <a href="https://github.com/ardia-browser/ardia">Ardia</a>, the open-source Chromium browser, for Windows.<br>
+  Not made or supported by the Ardia team.
+</p>
+
+<p align="center"><strong><a href="https://github.com/aniketshaw748-hub/ardia/releases/latest">Download for Windows x64</a></strong></p>
+
+![A search: the bar sends out a ripple in its own shape, glides to the top, and the results grow out of it](assets/own/ripple.png)
+
+## What's different
+
+- **Searches and links open in one move.** The search bar glides to where the results page has its own bar, sends out a dithered
+  ripple in its shape, and the page grows out of it. Links do the same from where you clicked. No white flash in between.
+- **Window buttons out of the way.** They grow out of the top right corner when the pointer gets there.
+- **Touchpad and mouse gestures on Windows.** Two fingers left to right goes back, right to left goes forward; keep them down for a
+  list of earlier pages. Hold the right mouse button and draw to go back, reload, close or open tabs.
+- **Pinned tabs keep their site.** Another address typed over a pinned tab opens in a new tab.
+- **A cross that clears the search bar.**
+- **The app icon you pick reaches the taskbar**, and there are four new ones.
+- **T3 Code threads in the sidebar**, as a [plugin](extras/plugins/t3-threads) (source only, set up by hand).
+
+![Window buttons in the corner](assets/own/buttons.png)
+
+<p>
+  <img width="55%" src="assets/own/icons.png" alt="The app icon picker with the new icons">
+  <img width="43%" src="assets/own/cross.png" alt="The search bar with a cross to clear it">
+</p>
+
+## Install
+
+1. Install [Ardia 0.2.53](https://github.com/ardia-browser/ardia/releases/tag/v0.2.53) for Windows x64 and close it.
+2. Download the zip from [Releases](https://github.com/aniketshaw748-hub/ardia/releases/latest), unpack it and run `Install.cmd`.
+3. To go back, close Ardia and run `Remove.cmd`.
+
+Only the app part (`ArdiaApp.dll`) is swapped. The engine, your profile and your tabs stay as they are. An Ardia update puts the
+original back. The build isn't signed, and it needs a processor with AVX2 (most from about 2015 on).
+
+Something broken here? [Open an issue in this fork](https://github.com/aniketshaw748-hub/ardia/issues), not with the Ardia team.
+
+## Build it
+
+`python build_own.py final`, then `python scripts/own/pack.py 1`. The changes are the commits on top of the tag `v0.2.53`.
+
+---
+
+*Ardia's own README follows.*
+
 <p align="center">
   <img src="apps/site/src/assets/app-icon.png" width="96" height="96" alt="">
 </p>
