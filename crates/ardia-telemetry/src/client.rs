@@ -137,7 +137,9 @@ pub struct SendRule {
 impl SendRule {
     pub fn new(info: &AppInfo, url_override: Option<&str>) -> SendRule {
         let url_override = url_override.filter(|url| !url.is_empty());
-        let shipped = !info.dev && !info.isolated;
+        // Reports of an unofficial build would only mislead the Ardia team, whose server this is. Nothing is sent.
+        let shipped = false;
+        let _ = info;
         SendRule {
             url: url_override.unwrap_or(LOGS_URL).to_owned(),
             events: url_override.is_some() || shipped,

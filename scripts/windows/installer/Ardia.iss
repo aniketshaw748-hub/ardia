@@ -13,10 +13,10 @@
 AppId={{47A92F18-32B0-4548-A1EF-72C217FE1836}
 AppName=Ardia
 AppVersion={#Version}
-AppVerName=Ardia {#Version}
-AppPublisher=Ardia
-AppPublisherURL=https://ardia.dev
-AppSupportURL=https://github.com/ardia-browser/ardia/issues
+AppVerName=Ardia {#Version} (unofficial build)
+AppPublisher=aniketshaw748-hub (unofficial build)
+AppPublisherURL=https://github.com/aniketshaw748-hub/ardia
+AppSupportURL=https://github.com/aniketshaw748-hub/ardia/issues
 DefaultDirName={localappdata}\Programs\Ardia
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -85,6 +85,9 @@ Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\FileA
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\FileAssociations"; ValueType: string; ValueName: ".webp"; ValueData: "ArdiaHTM"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xht"; ValueData: "ArdiaHTM"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xhtml"; ValueData: "ArdiaHTM"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "ArdiaHTM"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mht"; ValueData: "ArdiaHTM"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mhtml"; ValueData: "ArdiaHTM"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\StartMenu"; ValueType: string; ValueName: "StartMenuInternet"; ValueData: "Ardia"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "ArdiaHTM"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\Ardia\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "ArdiaHTM"
@@ -120,6 +123,17 @@ function CreateHardLink(NewName, ExistingName: String; Security: Cardinal): Bool
   external 'CreateHardLinkW@kernel32.dll stdcall';
 function GetSystemMetrics(Index: Integer): Integer;
   external 'GetSystemMetrics@user32.dll stdcall';
+
+function IsProcessorFeaturePresent(Feature: Cardinal): Boolean;
+  external 'IsProcessorFeaturePresent@kernel32.dll stdcall';
+
+function InitializeSetup: Boolean;
+begin
+  // 40 is AVX2, which this build is made for.
+  Result := IsProcessorFeaturePresent(40);
+  if not Result then
+    SuppressibleMsgBox('This build of Ardia needs a processor with AVX2. Nothing was installed.', mbCriticalError, MB_OK, IDOK);
+end;
 
 function RelaunchAsked: Boolean;
 begin

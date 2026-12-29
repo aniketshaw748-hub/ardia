@@ -75,10 +75,10 @@ def html(text):
 
 
 def own_ardia():
-    """Is the installed Ardia our own build (the release's Install.cmd)? An Ardia update puts the stock one back."""
+    """Is the installed Ardia our own build? Its build numbers are Ardia's times 100 (scripts/own/release.py in the fork)."""
     try:
-        return int((ARDIA / "own-build.txt").read_text().split()[0]) == (ARDIA / "ArdiaApp.dll").stat().st_size
-    except (OSError, ValueError, IndexError):
+        return json.loads((ARDIA / "Ardia.build.json").read_text())["build"] >= 1_000_000 or int((ARDIA / "own-build.txt").read_text().split()[0]) == (ARDIA / "ArdiaApp.dll").stat().st_size
+    except (OSError, ValueError, IndexError, KeyError):
         return False
 
 

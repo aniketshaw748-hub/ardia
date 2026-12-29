@@ -37,6 +37,9 @@ pub(crate) use settings::unreadable;
 pub use settings::{Flushed, PREFS_FLUSH_AT_QUIT, Prefs};
 
 pub const RELEASE_FEED: &str = "https://github.com/ardia-browser/ardia/releases/latest/download/";
+/// Where this fork publishes its Windows builds.
+pub const OWN_RELEASE_FEED: &str =
+    "https://github.com/aniketshaw748-hub/ardia/releases/latest/download/";
 pub const STABLE_FEED: &str = "windows-update-stable.feed";
 pub const NIGHTLY_FEED: &str = "windows-update-nightly.feed";
 pub const ENVELOPE_MAGIC: &[u8] = b"ardia-windows-update 1\n";
@@ -157,7 +160,7 @@ impl Feed {
         let base_override = base_override.filter(|base| is_valid_windows_published_under(base));
         Feed {
             follows_redirects: base_override.is_none(),
-            base: base_override.unwrap_or_else(|| RELEASE_FEED.to_owned()),
+            base: base_override.unwrap_or_else(|| OWN_RELEASE_FEED.to_owned()),
             published_under: WINDOWS_PUBLISHED_UNDER.to_owned(),
             key: WINDOWS_UPDATE_PUBLIC_KEY,
         }
@@ -255,7 +258,8 @@ pub fn verify_offer(
     };
     let offered = Version::parse(update.version).map_err(Failure::Refused)?;
     let installed = Version::parse(&install.version).map_err(Failure::Refused)?;
-    if offered <= installed {
+    // Several of this fork's builds can have the same Ardia version; their build numbers tell which is newer.
+    if offered < installed {
         return Err(Failure::Refused(UpdateError::NotNewer));
     }
     Ok(Checked::Offer(Offer {

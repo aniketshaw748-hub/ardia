@@ -1,73 +1,103 @@
 //! The page as a sheet whose top right corner peels back, with the window buttons (`caption_peek.rs`) lying under it.
 //!
-//! The fold is a straight line from the top edge to the right edge that moves away from the corner. On the page's side of it lies the
-//! back of the sheet, curling: widest near the sheet's own corner, nothing at the ends. Shades and shadows are drawn as shapes inside
-//! each other, from the largest to the smallest, so that no seams show between them.
+//! The fold is a round line from the side of the window to its top edge that moves away from the corner, flat below the buttons and
+//! steep at their end, so that a row of three fits it. On the page's side of it lies the back of the sheet, curling: widest in the
+//! middle, nothing at the ends. Shades and shadows are drawn as shapes inside each other, from the largest to the smallest, so that no
+//! seams show between them.
+
+use std::sync::LazyLock;
 
 use gpui::{Bounds, Hsla, Pixels, Rgba, Window, point};
 
 use crate::scale::px;
 
 /// How far the fold reaches when it is open: along the top edge and down the side.
-pub const OPEN: [f32; 2] = [186.0, 74.0];
+pub const OPEN: [f32; 2] = [174.0, 48.0];
+/// How round it is: 1 is a straight line, 2 an ellipse.
+const ROUND: f32 = 2.3;
 /// How wide the curl is at its widest.
-const CURL: f32 = 23.0;
+const CURL: f32 = 16.0;
 /// Where along the fold that is, from the side.
-const WIDEST: f32 = 0.3;
+const WIDEST: f32 = 0.42;
 /// How far the sheet's shadow falls on the page, and on what lies under it.
-const SHADOW: [f32; 2] = [14.0, 13.0];
-const STEPS: usize = 28;
+const SHADOW: [f32; 2] = [15.0, 9.0];
+const STEPS: usize = 44;
 const SHADES: usize = 16;
 
 /// Points are measured from the corner: to the left, then down.
 type At = [f32; 2];
 
+/// The open fold at even steps from the side to the top edge, each point with the direction away from the corner.
+static FOLD: LazyLock<[(At, At); STEPS + 1]> = LazyLock::new(|| {
+    const FINE: usize = 600;
+    let [across, down] = OPEN;
+    let points: Vec<At> = (0..=FINE)
+        .map(|step| {
+            let turn = step as f32 / FINE as f32 * std::f32::consts::FRAC_PI_2;
+            let on = |part: f32| part.max(0.0).powf(2.0 / ROUND);
+            [across * on(turn.sin()), down * on(turn.cos())]
+        })
+        .collect();
+    let mut far = vec![0.0f32];
+    for pair in points.windows(2) {
+        let step = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        far.push(far[far.len() - 1] + step);
+    }
+    std::array::from_fn(|step| {
+        let want = far[FINE] * step as f32 / STEPS as f32;
+        let at = points[far.partition_point(|far| *far < want).min(FINE)];
+        let steep = |at: f32, reach: f32| (at / reach).powf(ROUND - 1.0) / reach;
+        let out = [steep(at[0], across), steep(at[1], down)];
+        let long = out[0].hypot(out[1]);
+        (at, [out[0] / long, out[1] / long])
+    })
+});
+
 /// The sheet with its corner peeled back `open` of the way.
 #[derive(Clone, Copy, Debug)]
 pub struct Peel {
-    across: f32,
-    down: f32,
-    curl: f32,
     open: f32,
 }
 
 impl Peel {
     pub fn new(shown: f32) -> Self {
         // Fast off the corner, then a soft stop.
-        let open = 1.0 - (1.0 - shown.clamp(0.0, 1.0)).powi(3);
-        Self {
-            across: OPEN[0] * open,
-            down: OPEN[1] * open,
-            curl: CURL * open,
-            open,
-        }
+        Self { open: 1.0 - (1.0 - shown.clamp(0.0, 1.0)).powi(3) }
     }
 
     pub fn is_shut(&self) -> bool {
         self.open < 0.004
     }
 
-    fn normal(&self) -> At {
-        let near = 1.0 / (self.across.recip().powi(2) + self.down.recip().powi(2)).sqrt();
-        [near / self.across, near / self.down]
-    }
-
     /// How far a point is past the fold, on the page's side. Less than nothing is uncovered.
-    pub fn past_fold(&self, [left, down]: At) -> f32 {
+    pub fn past_fold(&self, at: At) -> f32 {
         if self.is_shut() {
-            return left.max(down) + 1.0;
+            return at[0].max(at[1]) + 1.0;
         }
-        let [nx, ny] = self.normal();
-        left * nx + down * ny - self.across * nx
+        let near = FOLD.windows(2).map(|pair| {
+            let [from, to] = [0, 1].map(|end| pair[end].0.map(|part| part * self.open));
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let along = ((at[0] - from[0]) * dx + (at[1] - from[1]) * dy) / (dx * dx + dy * dy).max(1e-9);
+            let along = along.clamp(0.0, 1.0);
+            (at[0] - from[0] - along * dx).hypot(at[1] - from[1] - along * dy)
+        });
+        let near = near.fold(f32::MAX, f32::min);
+        if at[1] < self.down_at(at[0]) { -near } else { near }
     }
 
-    /// A point `along` the fold, 0 at the side and 1 at the top, and `off` it.
-    fn at(&self, along: f32, off: f32) -> At {
-        let [nx, ny] = self.normal();
-        [
-            self.across * along + off * nx,
-            self.down * (1.0 - along) + off * ny,
-        ]
+    /// How far down the fold is, this far from the side.
+    fn down_at(&self, left: f32) -> f32 {
+        let left = left / (OPEN[0] * self.open);
+        if left >= 1.0 {
+            return 0.0;
+        }
+        OPEN[1] * self.open * (1.0 - left.max(0.0).powf(ROUND)).powf(1.0 / ROUND)
+    }
+
+    /// A point of the fold, 0 at the side and `STEPS` at the top, and `off` it.
+    fn at(&self, step: usize, off: f32) -> At {
+        let (at, out) = FOLD[step];
+        [at[0] * self.open + off * out[0], at[1] * self.open + off * out[1]]
     }
 
     /// Nothing at the ends of the fold, 1 where the curl is widest.
@@ -82,25 +112,24 @@ impl Peel {
 
     fn curl_at(&self, along: f32) -> f32 {
         let lean = Self::lean(along) * std::f32::consts::FRAC_PI_2;
-        self.curl * lean.sin().max(0.0).powf(1.15)
+        CURL * self.open * lean.sin().max(0.0).powf(0.9)
     }
 
     /// The outline between two lines along the fold.
-    fn band(&self, ends: [f32; 2], near: impl Fn(f32) -> f32, far: impl Fn(f32) -> f32) -> Vec<At> {
-        let along = |step: usize| ends[0] + (ends[1] - ends[0]) * step as f32 / STEPS as f32;
-        let there = (0..=STEPS).map(|step| self.at(along(step), near(along(step))));
-        let back = (0..=STEPS).rev().map(|step| self.at(along(step), far(along(step))));
+    fn band(&self, near: impl Fn(f32) -> f32, far: impl Fn(f32) -> f32) -> Vec<At> {
+        let along = |step: usize| step as f32 / STEPS as f32;
+        let there = (0..=STEPS).map(|step| self.at(step, near(along(step))));
+        let back = (0..=STEPS).rev().map(|step| self.at(step, far(along(step))));
         there.chain(back).collect()
     }
 
     /// What is uncovered between two distances from the side, rounded in the window's corner.
     pub fn uncovered(&self, from: f32, to: f32, corner: f32) -> Vec<At> {
-        let to = to.min(self.across);
+        let to = to.min(OPEN[0] * self.open);
         if self.is_shut() || from >= to {
             return Vec::new();
         }
-        let down = |left: f32| (self.down * (1.0 - left / self.across)).max(0.0);
-        let corner = corner.min(to).min(self.down);
+        let corner = corner.min(to).min(OPEN[1] * self.open);
         let mut points = Vec::new();
         if from <= 0.0 && corner > 0.0 {
             points.extend((0..=8).map(|step| {
@@ -110,7 +139,12 @@ impl Peel {
         } else {
             points.push([from, 0.0]);
         }
-        points.extend([[to, 0.0], [to, down(to)], [from, down(from)]]);
+        points.push([to, 0.0]);
+        // Closer together towards the end of the fold, where it is steep.
+        points.extend((0..=24).map(|step| {
+            let left = to - (to - from) * (step as f32 / 24.0).powi(2);
+            [left, self.down_at(left)]
+        }));
         points
     }
 }
@@ -178,19 +212,19 @@ pub fn paint_shadow(peel: Peel, bounds: Bounds<Pixels>, window: &mut Window) {
     let far = |along: f32, out: f32| {
         peel.curl_at(along) + reach * out * (Peel::lean(along) * 3.0).min(1.0)
     };
-    shadow(0.55, 9, |out| peel.band([0.0, 1.0], |_| 0.0, |along| far(along, out)), bounds, window);
+    shadow(0.55, 9, |out| peel.band(|_| 0.0, |along| far(along, out)), bounds, window);
 }
 
 /// The sheet's shadow on what lies under it, then the sheet's back. Drawn last.
 pub fn paint_curl(peel: Peel, page: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
     let under = SHADOW[1] * peel.open;
-    shadow(0.5, 8, |out| peel.band([-0.25, 1.25], |_| 0.8, |_| -under * out), bounds, window);
+    shadow(0.45, 8, |out| peel.band(|_| 0.8, |_| -under * out), bounds, window);
     for step in (0..SHADES).rev() {
         let to = (step + 1) as f32 / SHADES as f32;
         let color = sheet_shade(page, (step as f32 + 0.5) / SHADES as f32);
         // Only the largest draws the edge along the fold: drawn again and again it would lose its smoothness.
         let from = if step + 1 == SHADES { 0.0 } else { 0.8 };
-        let curl = peel.band([0.0, 1.0], |_| from, |along| (peel.curl_at(along) * to).max(from));
+        let curl = peel.band(|_| from, |along| (peel.curl_at(along) * to).max(from));
         fill(&curl, color, bounds, window);
     }
 }
@@ -202,24 +236,26 @@ mod tests {
     #[test]
     fn it_opens_from_the_corner_both_ways_and_never_goes_back() {
         assert!(Peel::new(0.0).is_shut());
-        let mut before = Peel::new(0.0);
+        let mut before = [0.0, 0.0];
         for step in 1..=20 {
-            let now = Peel::new(step as f32 / 20.0);
-            assert!(now.across >= before.across && now.down >= before.down);
-            assert!(now.across <= OPEN[0] + 1e-3 && now.down <= OPEN[1] + 1e-3);
+            let peel = Peel::new(step as f32 / 20.0);
+            let now = [peel.at(STEPS, 0.0)[0], peel.at(0, 0.0)[1]];
+            assert!(now[0] >= before[0] && now[1] >= before[1]);
+            assert!(now[0] <= OPEN[0] + 1e-2 && now[1] <= OPEN[1] + 1e-2);
             before = now;
         }
-        assert!((before.across - OPEN[0]).abs() < 1e-3 && (before.down - OPEN[1]).abs() < 1e-3);
+        assert!((before[0] - OPEN[0]).abs() < 0.1 && (before[1] - OPEN[1]).abs() < 0.1);
     }
 
     #[test]
-    fn the_buttons_lie_free_when_it_is_open() {
+    fn a_row_of_buttons_lies_free_when_it_is_open() {
         let open = Peel::new(1.0);
-        for left in [22.0, 66.0, 110.0] {
-            assert!(open.past_fold([left + 6.0, 24.0]) < -1.0, "the icon {left} from the side");
+        for left in [23.5, 70.5, 117.5] {
+            assert!(open.past_fold([left + 6.0, 26.0]) < -5.0, "the icon {left} from the side");
+            assert!(open.past_fold([left, 60.0]) > 5.0, "the page below it");
         }
-        assert!(open.past_fold([186.0, 0.0]).abs() < 1e-2 && open.past_fold([0.0, 74.0]).abs() < 1e-2);
-        assert!(open.past_fold([150.0, 60.0]) > 0.0, "the page");
+        assert!(open.past_fold([174.0, 0.0]).abs() < 0.5 && open.past_fold([0.0, 48.0]).abs() < 0.5);
+        assert!(open.past_fold([190.0, 2.0]) > 10.0);
     }
 
     #[test]
@@ -227,6 +263,7 @@ mod tests {
         let open = Peel::new(1.0);
         assert!(open.curl_at(0.0).abs() < 1e-3 && open.curl_at(1.0).abs() < 1e-3);
         assert!((open.curl_at(WIDEST) - CURL).abs() < 1e-3);
+        assert!(Peel::new(0.2).curl_at(WIDEST) < CURL);
     }
 
     #[test]

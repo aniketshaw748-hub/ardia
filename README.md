@@ -13,8 +13,8 @@
 
 - **Searches and links open in one move.** The search bar glides to where the results page has its own bar, sends out a dithered
   ripple in its shape, and the page grows out of it. Links do the same from where you clicked. No white flash in between.
-- **Window buttons out of the way.** They come out when the pointer rests in the top right corner, as three full
-  sections. Over something you can click, like a site's account button, they stay away.
+- **Window buttons under the page.** Rest the pointer in the top right corner and the page peels back in its own colour, with
+  minimise, maximise and close lying under it. Over something you can click, like a site's account button, it stays shut.
 - **Touchpad and mouse gestures on Windows.** Two fingers left to right goes back, right to left goes forward; keep them down for a
   list of earlier pages. Hold the right mouse button and draw to go back, reload, close or open tabs.
 - **Pinned tabs keep their site.** Another address typed over a pinned tab opens in a new tab.
@@ -22,7 +22,7 @@
 - **The app icon you pick reaches the taskbar**, and there are four new ones.
 - **T3 Code threads in the sidebar**, as a [plugin](extras/plugins/t3-threads) (source only, set up by hand).
 
-![Window buttons in the corner](assets/own/buttons.png)
+![The page peels back from the corner and shows the window buttons](assets/own/peel.png)
 
 <p>
   <img width="55%" src="assets/own/icons.png" alt="The app icon picker with the new icons">
@@ -31,18 +31,21 @@
 
 ## Install
 
-1. Install [Ardia 0.2.53](https://github.com/ardia-browser/ardia/releases/tag/v0.2.53) for Windows x64 and close it.
-2. Download the zip from [Releases](https://github.com/aniketshaw748-hub/ardia/releases/latest), unpack it and run `Install.cmd`.
-3. To go back, close Ardia and run `Remove.cmd`.
+1. Download the setup file from [Releases](https://github.com/aniketshaw748-hub/ardia/releases/latest) and run it. If you have Ardia
+   already, close it first; your profile, tabs and passwords stay.
+2. That's it. New builds from here arrive by themselves and go in when you close the browser.
 
-Only the app part (`ArdiaApp.dll`) is swapped. The engine, your profile and your tabs stay as they are. An Ardia update puts the
-original back. The build isn't signed, and it needs a processor with AVX2 (most from about 2015 on).
+To go back, install [the original](https://ardia.dev/downloads/) over it.
+
+It is for Windows x64 and needs a processor with AVX2 (most from about 2015 on). The setup isn't signed, so Windows may ask before it
+runs. Usage and crash reports are off in this build: they would go to the Ardia team, who didn't make it.
 
 Something broken here? [Open an issue in this fork](https://github.com/aniketshaw748-hub/ardia/issues), not with the Ardia team.
 
 ## Build it
 
-`python build_own.py final`, then `python scripts/own/pack.py 1`. The changes are the commits on top of the tag `v0.2.53`.
+`python build_own.py final`, then `python scripts/own/release.py make 2 --base <an unpacked Ardia>`. The changes are the commits on top
+of the tag `v0.2.53`.
 
 ---
 

@@ -29,14 +29,14 @@ use crate::window::peel::{self, OPEN, Peel};
 use crate::window::place_at::PlaceAt;
 
 /// One section. They lie side by side, so a push into the corner is a press on close.
-const PITCH: f32 = 44.0;
-/// The icons are in the middle of this height.
-const HEIGHT: f32 = 36.0;
-const GLYPH: f32 = 13.0;
+const PITCH: f32 = 47.0;
+/// The icons sit on one line, this far down, and the corner that brings them in is twice as high.
+const LINE: f32 = 20.0;
+const GLYPH: f32 = 15.0;
 /// Windows rounds the corners of a window that is not maximised; what lies under the page follows its top right one.
 const WINDOW_CORNER: f32 = 8.0;
 /// Room for the curl and its shadow, beside the fold and below it.
-const ROOM: [f32; 2] = [20.0, 44.0];
+const ROOM: [f32; 2] = [20.0, 36.0];
 /// How much lighter than a menu it is on dark, so it stands out from a dark page.
 const LIFT: f32 = 0.045;
 /// The part of the top edge that brings them in. Over a page it is cut one point high, so nothing of the page is lost.
@@ -53,15 +53,10 @@ pub fn drawn_here(platform: Platform, spot: Spot) -> bool {
     platform == Platform::Windows && matches!(spot, Spot::ArcSidebar | Spot::Bare)
 }
 
-fn at_rest(width: f32, count: usize) -> Rect {
-    let wide = count as f32 * PITCH;
-    Rect::new(width - wide, 0.0, wide, HEIGHT)
-}
-
 /// The corner that brings them in, in points of the window: where the icons will be.
 pub fn corner_size() -> (f32, f32) {
     let zoom = crate::scale::current();
-    (3.0 * PITCH * zoom, HEIGHT * zoom)
+    (3.0 * PITCH * zoom, 2.0 * LINE * zoom)
 }
 
 /// The section at a point, counted from the side, when the corner is open.
@@ -83,11 +78,11 @@ fn uncovered(past_fold: f32) -> f32 {
 
 /// Whether the pointer is where the buttons should be out.
 fn wants_out(out: bool, x: f32, y: f32, width: f32) -> bool {
-    let pill = at_rest(width, 3);
+    let pill = width - 3.0 * PITCH;
     if out {
         x >= width - OPEN[0] - REACH && y < OPEN[1] + REACH
     } else {
-        x >= pill.x && y < pill.bottom() || x >= width - TRIGGER_WIDTH && y < TRIGGER_HEIGHT
+        x >= pill && y < 2.0 * LINE || x >= width - TRIGGER_WIDTH && y < TRIGGER_HEIGHT
     }
 }
 
@@ -321,17 +316,14 @@ pub(crate) fn window_buttons(
     .inset_0();
     let buttons = controls.into_iter().enumerate().map(|(index, control)| {
         let from_side = count - 1 - index;
-        let middle = (from_side as f32 + 0.5) * PITCH;
-        let left = surface.w - (from_side + 1) as f32 * PITCH;
-        let shows = uncovered(peel.past_fold([middle, HEIGHT / 2.0]));
-        // As far down as the fold is in the middle of the section: below that is the page's.
-        let high = OPEN[1] * (1.0 - middle / OPEN[0]);
+        let to = (from_side + 1) as f32 * PITCH;
+        let shows = uncovered(peel.past_fold([to - PITCH / 2.0, LINE]));
         let color = if control == Control::Close && lit == Some(from_side) {
             hsla(ardia_theme::RgbaColor::WHITE)
         } else {
             ink.icon
         };
-        panel_button(control, Rect::new(left, 0.0, PITCH, high), std::rc::Rc::clone(&close_with))
+        panel_button(control, Rect::new(surface.w - to, 0.0, PITCH, 2.0 * LINE), std::rc::Rc::clone(&close_with))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
@@ -342,7 +334,7 @@ pub(crate) fn window_buttons(
             )
             .child(
                 div()
-                    .place_at(Rect::new(0.0, 0.0, PITCH, HEIGHT))
+                    .place_at(Rect::new(0.0, 0.0, PITCH, 2.0 * LINE))
                     .opacity(shows)
                     .child(div().centred_overlay().child(icon(control.glyph(), GLYPH, color))),
             )
@@ -397,7 +389,7 @@ mod tests {
         assert!(!wants_out(false, 1200.0, 0.0, width), "the rest of the top edge is the page's");
         assert!(wants_out(false, 1500.0, 12.0, width), "the corner itself");
         assert!(wants_out(false, 1400.0, 34.0, width), "all of where they will be");
-        assert!(!wants_out(false, 1380.0, 12.0, width) && !wants_out(false, 1500.0, 40.0, width));
+        assert!(!wants_out(false, 1380.0, 12.0, width) && !wants_out(false, 1500.0, 44.0, width));
     }
 
     #[test]
@@ -412,11 +404,11 @@ mod tests {
     fn each_section_goes_down_to_the_fold() {
         let width = 1536.0;
         assert_eq!(section_at(1535.5, 0.2, width, 3), Some(0), "the very corner is close");
-        assert_eq!(section_at(1514.0, 60.0, width, 3), Some(0));
-        assert_eq!(section_at(1470.0, 18.0, width, 3), Some(1));
-        assert_eq!(section_at(1426.0, 18.0, width, 3), Some(2));
-        assert_eq!(section_at(1380.0, 3.0, width, 3), Some(2), "the last one goes on to the end of the fold");
-        assert_eq!(section_at(1426.0, 50.0, width, 3), None, "the curl");
+        assert_eq!(section_at(1514.0, 44.0, width, 3), Some(0));
+        assert_eq!(section_at(1466.0, 20.0, width, 3), Some(1));
+        assert_eq!(section_at(1418.0, 20.0, width, 3), Some(2));
+        assert_eq!(section_at(1370.0, 3.0, width, 3), Some(2), "the last one goes on to the end of the fold");
+        assert_eq!(section_at(1418.0, 50.0, width, 3), None, "the curl");
         assert_eq!(section_at(1300.0, 3.0, width, 3), None);
     }
 
@@ -433,8 +425,10 @@ mod tests {
 
     #[test]
     fn the_curl_uncovers_the_icon_nearest_the_side_first() {
-        let shows = |shown: f32, middle: f32| uncovered(Peel::new(shown).past_fold([middle, 18.0]));
-        assert!(shows(0.25, 22.0) > shows(0.25, 66.0) && shows(0.4, 66.0) > shows(0.4, 110.0));
-        assert!([22.0, 66.0, 110.0].iter().all(|at| shows(0.0, *at) == 0.0 && shows(1.0, *at) == 1.0));
+        let shows = |shown: f32, section: f32| {
+            uncovered(Peel::new(shown).past_fold([(section + 0.5) * PITCH, LINE]))
+        };
+        assert!((0..3).all(|at| shows(0.0, at as f32) == 0.0 && shows(1.0, at as f32) == 1.0));
+        assert!((1..20).all(|step| shows(step as f32 / 20.0, 0.0) >= shows(step as f32 / 20.0, 2.0)));
     }
 }

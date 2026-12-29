@@ -1,16 +1,20 @@
 use ardia_crypto::Crypto;
 
 use crate::manifest::sha256_hex;
-use crate::{Channel, UpdateError, LINUX_UPDATE_PUBLIC_KEY, PUBLIC_KEY_BYTES, SHA256_BYTES, SIGNATURE_BYTES};
+use crate::{Channel, UpdateError, PUBLIC_KEY_BYTES, SHA256_BYTES, SIGNATURE_BYTES};
 
-pub const WINDOWS_PUBLISHED_UNDER: &str = "https://github.com/ardia-browser/ardia/releases/download/";
+pub const WINDOWS_PUBLISHED_UNDER: &str = "https://github.com/aniketshaw748-hub/ardia/releases/download/";
 pub const MAX_WINDOWS_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_WINDOWS_INSTALLER_BYTES: u64 = 1 << 30;
 pub const MAX_WINDOWS_BUILD: u64 = (1u64 << 53) - 1;
 pub const MAX_WINDOWS_URL_BYTES: usize = 512;
 pub const MAX_WINDOWS_PREFIX_BYTES: usize = 256;
 pub const MAX_WINDOWS_VERSION_BYTES: usize = 64;
-pub const WINDOWS_UPDATE_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = LINUX_UPDATE_PUBLIC_KEY;
+/// This fork's own key (scripts/own/windows-update.pem). Updates of the original are signed with another one and are refused.
+pub const WINDOWS_UPDATE_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [
+    0x45, 0x27, 0x5f, 0x25, 0x25, 0xcd, 0xf4, 0x3e, 0x26, 0xf0, 0x82, 0xdc, 0xda, 0xb8, 0xc4, 0xea,
+    0xd8, 0xf3, 0x57, 0x82, 0x8f, 0xba, 0x8b, 0x3d, 0x61, 0xad, 0x36, 0x30, 0xbb, 0x8f, 0x4e, 0x31,
+];
 
 pub use crate::UpdateCpu as WindowsCpu;
 
