@@ -6,6 +6,7 @@ pub mod browser_window;
 pub mod caption_buttons;
 pub mod caption_fit;
 pub mod caption_peek;
+pub mod peel;
 pub mod capture;
 mod card_change;
 pub mod chrome;

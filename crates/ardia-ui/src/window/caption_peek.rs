@@ -1,20 +1,19 @@
-//! Minimise, maximise and close, out of the way: a panel that grows out of the window's right edge into the top corner when
-//! the pointer is there, or touches the top edge near it. Three sections share the panel, and the one under the pointer lights up
-//! whole. Over a page, `pointer/corner.rs` in ardia-app passes the pointer on. The same place whether the sidebar is open, hidden or peeking
+//! Minimise, maximise and close, out of the way: they lie under the page. When the pointer rests in the top right corner, or touches
+//! the top edge near it, the page's corner peels back (`peel.rs`) and uncovers them. The one under the pointer lights up whole. Over a
+//! page, `pointer/corner.rs` in ardia-app passes the pointer on. The same place whether the sidebar is open, hidden or peeking
 //! (ardia-browser/ardia#10579, #11541).
 //!
-//! The panel is shown above the page on a surface of its own (`Deferred::beyond_window`). Cutting a hole for it out of the page's
+//! All of it is shown above the page on a surface of its own (`Deferred::beyond_window`). Cutting a hole for it out of the page's
 //! window on every frame, as other UI over a page does, takes Windows 25 to 90 ms a frame while the page is on screen.
 
 use std::time::{Duration, Instant};
 
 use ardia_state::shortcuts::Platform;
 use gpui::{
-    AnyElement, Context, DispatchPhase, MouseButton, MouseExitEvent, MouseMoveEvent, Window, canvas,
-    deferred, div, prelude::*,
+    AnyElement, Context, DispatchPhase, Hsla, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    Window, canvas, deferred, div, prelude::*,
 };
 
-use crate::scale::px;
 use crate::window::browser_window::BrowserWindowView;
 use crate::primitives::a11y::Accessible;
 use crate::primitives::icons::icon;
@@ -26,30 +25,27 @@ use crate::window::caption_buttons::{
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 use crate::window::motion::{Curve, Motion};
+use crate::window::peel::{self, OPEN, Peel};
 use crate::window::place_at::PlaceAt;
 
-/// One section. They fill the panel side by side, so a push into the corner is a press on close.
-const PITCH: f32 = 46.0;
+/// One section. They lie side by side, so a push into the corner is a press on close.
+const PITCH: f32 = 44.0;
+/// The icons are in the middle of this height.
 const HEIGHT: f32 = 36.0;
-const CORNER: f32 = 12.0;
 const GLYPH: f32 = 13.0;
-/// Windows rounds the corners of a window that is not maximised; the panel follows its top right one.
+/// Windows rounds the corners of a window that is not maximised; what lies under the page follows its top right one.
 const WINDOW_CORNER: f32 = 8.0;
-/// Room around the panel on its surface, for the shadow and for growing a little too far.
-const ROOM: f32 = 36.0;
-/// The lines between the sections.
-const LINE: f32 = 0.07;
+/// Room for the curl and its shadow, beside the fold and below it.
+const ROOM: [f32; 2] = [20.0, 44.0];
 /// How much lighter than a menu it is on dark, so it stands out from a dark page.
 const LIFT: f32 = 0.045;
-/// Where it comes out of the edge: a drop this high, level with the icons.
-const DROP: f32 = 22.0;
 /// The part of the top edge that brings them in. Over a page it is cut one point high, so nothing of the page is lost.
 const TRIGGER_WIDTH: f32 = 300.0;
 const TRIGGER_CUT: f32 = 1.0;
 const TRIGGER_HEIGHT: f32 = 3.0;
-const REACH: f32 = 24.0;
-const GROW: Duration = Duration::from_millis(280);
-const SHRINK: Duration = Duration::from_millis(160);
+const REACH: f32 = 14.0;
+const GROW: Duration = Duration::from_millis(340);
+const SHRINK: Duration = Duration::from_millis(220);
 const LINGER: Duration = Duration::from_millis(350);
 
 /// Layouts whose window buttons are drawn here instead of in the sidebar or on a plate over the page.
@@ -62,41 +58,17 @@ fn at_rest(width: f32, count: usize) -> Rect {
     Rect::new(width - wide, 0.0, wide, HEIGHT)
 }
 
-/// The corner that brings them in, as large as the panel, in points of the window.
+/// The corner that brings them in, in points of the window: where the icons will be.
 pub fn corner_size() -> (f32, f32) {
     let zoom = crate::scale::current();
     (3.0 * PITCH * zoom, HEIGHT * zoom)
 }
 
-fn part(shown: f32, from: f32, to: f32) -> f32 {
-    let t = ((shown - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// How far it has grown out of the edge: a little too far, then back.
-fn stretch(shown: f32) -> f32 {
-    let t = shown.clamp(0.0, 1.0) - 1.0;
-    1.0 + 2.2 * t * t * t + 1.2 * t * t
-}
-
-/// The panel on its way: a drop out of the right edge that widens, then rises into the corner, with the radii of its corners from
-/// the top left round. At the end only the lower left one is round.
-fn grown(rest: Rect, shown: f32, window_corner: f32) -> (Rect, [f32; 4]) {
-    let wide = rest.w * stretch(shown);
-    let rise = part(shown, 0.1, 0.75);
-    let between = |from: f32, to: f32| from + (to - from) * rise;
-    let top = between((HEIGHT - DROP) / 2.0, 0.0);
-    let bottom = between((HEIGHT + DROP) / 2.0, HEIGHT);
-    let round = |radius: f32| radius.min(wide.max(0.0));
-    (
-        Rect::new(rest.right() - wide, top, wide, bottom - top),
-        [
-            round(between(DROP / 2.0, 0.0)),
-            round(window_corner * part(shown, 0.6, 0.75)),
-            0.0,
-            round(between(DROP / 2.0, CORNER)),
-        ],
-    )
+/// The section at a point, counted from the side, when the corner is open.
+fn section_at(x: f32, y: f32, width: f32, count: usize) -> Option<usize> {
+    let at = [width - x, y];
+    let free = at[0] >= 0.0 && y >= 0.0 && count > 0 && Peel::new(1.0).past_fold(at) < 0.0;
+    free.then(|| ((at[0] / PITCH) as usize).min(count - 1))
 }
 
 /// The device pixel at or left of `x`.
@@ -104,17 +76,16 @@ fn on_pixel(x: f32, dpi: f32) -> f32 {
     (x * dpi + 0.01).floor() / dpi
 }
 
-/// How much of an icon is there. The one nearest the edge comes first.
-fn arrived(shown: f32, from_edge: usize) -> f32 {
-    let start = 0.2 + 0.13 * from_edge as f32;
-    part(shown, start, start + 0.45)
+/// How much of an icon shows, with its middle this far past the fold: the curl uncovers it.
+fn uncovered(past_fold: f32) -> f32 {
+    ((2.0 - past_fold) / 8.0).clamp(0.0, 1.0)
 }
 
 /// Whether the pointer is where the buttons should be out.
 fn wants_out(out: bool, x: f32, y: f32, width: f32) -> bool {
     let pill = at_rest(width, 3);
     if out {
-        x >= pill.x - REACH && y < pill.bottom() + REACH
+        x >= width - OPEN[0] - REACH && y < OPEN[1] + REACH
     } else {
         x >= pill.x && y < pill.bottom() || x >= width - TRIGGER_WIDTH && y < TRIGGER_HEIGHT
     }
@@ -124,6 +95,11 @@ pub(crate) struct CaptionPeek {
     motion: Motion,
     over: bool,
     close: Option<gpui::Task<()>>,
+    /// The section under the pointer, counted from the side, and whether it is held down.
+    lit: Option<usize>,
+    held: bool,
+    /// The page's colour in the corner, as the page said it.
+    sheet: Option<Hsla>,
 }
 
 impl Default for CaptionPeek {
@@ -132,6 +108,9 @@ impl Default for CaptionPeek {
             motion: Motion::rest(0.0),
             over: false,
             close: None,
+            lit: None,
+            held: false,
+            sheet: None,
         }
     }
 }
@@ -164,11 +143,34 @@ impl BrowserWindowView {
         if over {
             self.captions.close = None;
             if !self.captions.out() {
+                self.ask_sheet_color(cx);
                 self.move_captions(true, cx);
             }
         } else if self.captions.out() && self.captions.close.is_none() {
             self.close_captions_later(window, cx);
         }
+    }
+
+    /// The back of the page has the page's colour. It answers within a frame or two.
+    fn ask_sheet_color(&mut self, cx: &mut Context<Self>) {
+        self.captions.sheet = None;
+        let Some(tab) = self.active_tab().map(|tab| tab.id.clone()) else {
+            return;
+        };
+        let answer = self.host.first_look(tab);
+        cx.spawn(async move |view, cx| {
+            let answer = answer.await.ok().flatten();
+            let color = answer.as_ref().and_then(|look| {
+                let said = look.get("corner")?.as_str()?;
+                // A page that sets no colour is white.
+                crate::window::search_cut::css_color(said).or(Some(gpui::white()))
+            });
+            let _ = view.update(cx, |view, cx| {
+                view.captions.sheet = color;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn close_captions_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -182,11 +184,7 @@ impl BrowserWindowView {
                 // Going from one button to the next can look like leaving the window. If the pointer rests on them, look again.
                 let (x, y) = crate::scale::logical_point(window.mouse_position());
                 let width = f32::from(window.viewport_size().width) / crate::scale::current();
-                let pill = at_rest(width, 3);
-                let resting = window.is_window_hovered()
-                    && x >= pill.x
-                    && x < pill.right()
-                    && y < pill.bottom();
+                let resting = window.is_window_hovered() && section_at(x, y, width, 3).is_some();
                 if resting {
                     view.close_captions_later(window, cx);
                 } else {
@@ -213,14 +211,29 @@ pub(crate) fn window_buttons(
     let (peek, now) = captions_now;
     let shown = peek.motion.value(now);
     let width = layout.width;
+    let controls = captions(platform, maximized, frame);
+    let count = controls.len();
     let moved = cx.listener(move |view, event: &MouseMoveEvent, window, cx| {
         let (x, y) = crate::scale::logical_point(event.position);
         let over = wants_out(view.captions.out(), x, y, width);
         if over != view.captions.over || (over && !view.captions.out()) {
             view.captions_over(over, window, cx);
         }
+        let lit = section_at(x, y, width, count).filter(|_| view.captions.out());
+        if lit != view.captions.lit {
+            view.captions.lit = lit;
+            cx.notify();
+        }
+    });
+    let released = cx.listener(|view, _: &MouseUpEvent, _, cx| {
+        if std::mem::take(&mut view.captions.held) {
+            cx.notify();
+        }
     });
     let left = cx.listener(|view, _: &MouseExitEvent, window, cx| {
+        if view.captions.lit.take().is_some() {
+            cx.notify();
+        }
         if view.captions.over {
             view.captions_over(false, window, cx);
         }
@@ -238,6 +251,11 @@ pub(crate) fn window_buttons(
                     left(event, window, cx);
                 }
             });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    released(event, window, cx);
+                }
+            });
         },
     )
     .absolute()
@@ -252,72 +270,94 @@ pub(crate) fn window_buttons(
     if shown <= 0.0 {
         return drawn;
     }
-    let controls = captions(platform, maximized, frame);
-    let count = controls.len();
-    let rest = at_rest(width, count);
+    let peel = Peel::new(shown);
     let ink = CaptionInk::of_palette(c.p);
     let corner = if maximized { 0.0 } else { WINDOW_CORNER };
-    let (place, [top_left, top_right, bottom_right, bottom_left]) = grown(rest, shown, corner);
     // Sizes are rounded to device pixels, so what ends at the window's edge has to start on one, or it stops a pixel short of it.
-    let from = |x: f32| on_pixel(x, dpi);
-    let surface_x = from(rest.x - ROOM);
-    let surface = Rect::new(surface_x, 0.0, rest.right() - surface_x, HEIGHT + ROOM);
-    let place_x = from(place.x);
-    let place = Rect::new(place_x - surface_x, place.y, rest.right() - place_x, place.h);
-    let shaped = |this: gpui::Div| {
-        this.rounded_tl(px(top_left))
-            .rounded_tr(px(top_right))
-            .rounded_br(px(bottom_right))
-            .rounded_bl(px(bottom_left))
-    };
-    let shadow = |y: f32, blur: f32, strength: f32| {
-        crate::primitives::controls::shadow(gpui::black().opacity(strength * shown), y, blur)
-    };
-    let panel = shaped(div())
-        .debug_selector(|| "caption-panel".into())
-        .place_at(place)
-        .bg(c.p.popover_fill.opacity(1.0 / c.p.popover_fill.a.max(0.01)))
-        .shadow(vec![shadow(2.0, 6.0, 0.18), shadow(8.0, 22.0, 0.30)])
-        .occlude()
-        .child(crate::content::web_slot::page_hole(CORNER))
-        .child(
-            shaped(div())
-                .absolute()
-                .inset_0()
-                .when(c.p.dark, |this| this.bg(gpui::white().opacity(LIFT)))
-                .border_1()
-                .border_color(c.p.popover_border.opacity(0.6)),
-        );
+    let surface_x = on_pixel(width - OPEN[0] - ROOM[0], dpi);
+    let surface = Rect::new(surface_x, 0.0, width - surface_x, OPEN[1] + ROOM[1]);
+    let plate: Hsla = c.p.popover_fill.opacity(1.0 / c.p.popover_fill.a.max(0.01));
+    let lift = if c.p.dark { LIFT } else { 0.0 };
+    let close_with = closes_the_browser_window(c);
+    let lit = peek.lit.filter(|_| peek.out());
+    let lit_fill = lit.map(|section| {
+        let close = controls.get(count - 1 - section) == Some(&Control::Close);
+        match (close, peek.held) {
+            (true, false) => close_hover_fill(),
+            (true, true) => close_pressed_fill(),
+            (false, false) => ink.hover,
+            (false, true) => ink.pressed,
+        }
+    });
+    let under = canvas(
+        |_, _, _| {},
+        move |bounds, _, window: &mut Window, _| {
+            peel::paint_shadow(peel, bounds, window);
+            let all = peel.uncovered(0.0, OPEN[0], corner);
+            peel::fill(&all, plate, bounds, window);
+            peel::fill(&all, gpui::white().opacity(lift), bounds, window);
+            if let Some((section, color)) = lit.zip(lit_fill) {
+                let from = section as f32 * PITCH;
+                // The last one goes on to where the fold meets the top edge.
+                let to = if section + 1 == count { OPEN[0] } else { from + PITCH };
+                peel::fill(&peel.uncovered(from, to, corner), color, bounds, window);
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    // Until the page has said it, and for pages of our own: as light as the browser is.
+    let own = if c.p.dark { gpui::rgb(0x1a1a1c) } else { gpui::rgb(0xffffff) };
+    let sheet = peek.sheet.map_or(own, gpui::Rgba::from);
+    let over = canvas(
+        |_, _, _| {},
+        move |bounds, _, window: &mut Window, _| {
+            if !peel.is_shut() {
+                peel::paint_curl(peel, sheet, bounds, window);
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
     let buttons = controls.into_iter().enumerate().map(|(index, control)| {
-        let there = arrived(shown, count - 1 - index);
-        let (first, last) = (index == 0, index + 1 == count);
-        let left = rest.x + index as f32 * PITCH;
-        // The panel grows a little too far; its first section goes along.
-        let x = if first { place_x.min(from(left)) } else { from(left) };
-        let right = if last { rest.right() } else { from(left + PITCH) };
-        let section = Section {
-            cell: Rect::new(x - surface_x, 0.0, right - x, HEIGHT),
-            icon: left - x + (1.0 - there) * PITCH / 2.0,
-            there,
-            // Until the panel has its shape, a section would stick out of it.
-            lit: part(shown, 0.75, 0.95),
-            corners: [
-                if last { top_right } else { 0.0 },
-                if first { bottom_left } else { 0.0 },
-            ],
-            line: !first,
+        let from_side = count - 1 - index;
+        let middle = (from_side as f32 + 0.5) * PITCH;
+        let left = surface.w - (from_side + 1) as f32 * PITCH;
+        let shows = uncovered(peel.past_fold([middle, HEIGHT / 2.0]));
+        // As far down as the fold is in the middle of the section: below that is the page's.
+        let high = OPEN[1] * (1.0 - middle / OPEN[0]);
+        let color = if control == Control::Close && lit == Some(from_side) {
+            hsla(ardia_theme::RgbaColor::WHITE)
+        } else {
+            ink.icon
         };
-        panel_button(control, section, ink, closes_the_browser_window(c))
+        panel_button(control, Rect::new(left, 0.0, PITCH, high), std::rc::Rc::clone(&close_with))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    view.captions.held = true;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .place_at(Rect::new(0.0, 0.0, PITCH, HEIGHT))
+                    .opacity(shows)
+                    .child(div().centred_overlay().child(icon(control.glyph(), GLYPH, color))),
+            )
     });
     drawn.push(
         deferred(
             div()
+                .debug_selector(|| "caption-panel".into())
                 .place_at(surface)
                 .overflow_hidden()
-                // Nothing to see: it keeps the surface one size while the panel grows in it.
+                // Nothing to see: it keeps the surface one size while the corner opens in it.
                 .bg(gpui::black().opacity(0.001))
-                .child(panel)
-                .children(buttons),
+                .child(under)
+                .children(buttons)
+                .child(over),
         )
         .beyond_window()
         .into_any_element(),
@@ -325,101 +365,24 @@ pub(crate) fn window_buttons(
     drawn
 }
 
-struct Section {
-    cell: Rect,
-    /// Where the icon's place starts in the cell; it slides in from the right.
-    icon: f32,
-    there: f32,
-    lit: f32,
-    /// Top right and bottom left.
-    corners: [f32; 2],
-    line: bool,
-}
-
-/// One section of the panel: all of it takes the press, and all of it lights up.
-fn panel_button(
-    control: Control,
-    section: Section,
-    ink: CaptionInk,
-    close_with: CloseWith,
-) -> gpui::Stateful<gpui::Div> {
+/// One section: all that is uncovered of it takes the press.
+fn panel_button(control: Control, cell: Rect, close_with: CloseWith) -> gpui::Stateful<gpui::Div> {
     let name = control.selector();
-    let close = control == Control::Close;
-    let (hover, pressed) = if close {
-        (close_hover_fill(), close_pressed_fill())
-    } else {
-        (ink.hover, ink.pressed)
-    };
-    let lit = if close {
-        hsla(ardia_theme::RgbaColor::WHITE)
-    } else {
-        ink.icon
-    };
-    let [top_right, bottom_left] = section.corners;
-    let place = Rect::new(section.icon, 0.0, PITCH, HEIGHT);
     let press_with = std::rc::Rc::clone(&close_with);
-    let button = div()
+    // On a surface of its own it is not the window's frame to Windows, so the press is the app's.
+    div()
         .id(name)
         .debug_selector(move || name.into())
-        .place_at(section.cell)
-        .group(name)
+        .place_at(cell)
         .a11y_button(control.label())
         .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
             press_caption(control, &press_with, window, cx)
         })
-        .occlude();
-    // On a surface of its own it is not the window's frame to Windows, so the press is the app's.
-    let button = button
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .occlude()
         .on_click(move |_, window, cx| {
             ardia_telemetry::counts::count("window_buttons_pressed");
             act(control, &close_with, window, cx);
-        });
-    let fill = div()
-        .id("fill")
-        .absolute()
-        .inset_0()
-        .rounded_tr(px(top_right))
-        .rounded_bl(px(bottom_left))
-        .opacity(section.lit)
-        .group_hover(name, move |style| style.bg(hover))
-        .group_active(name, move |style| style.bg(pressed));
-    let line = section.line.then(|| {
-        div()
-            .absolute()
-            .left_0()
-            .top_0()
-            .h_full()
-            .w(px(1.0))
-            .bg(ink.icon.opacity(LINE * section.lit))
-    });
-    button.children(line).child(fill).child(
-        div()
-            .id("icons")
-            .place_at(place)
-            .opacity(section.there)
-            .child(
-                div()
-                    .id("icon")
-                    .centred_overlay()
-                    .when(close, |this| {
-                        this.group_hover(name, |style| style.opacity(0.0))
-                            .group_active(name, |style| style.opacity(0.0))
-                    })
-                    .child(icon(control.glyph(), GLYPH, ink.icon)),
-            )
-            .when(close, |this| {
-                this.child(
-                    div()
-                        .id("icon-lit")
-                        .centred_overlay()
-                        .opacity(0.0)
-                        .group_hover(name, |style| style.opacity(1.0))
-                        .group_active(name, |style| style.opacity(1.0))
-                        .child(icon(control.glyph(), GLYPH, lit)),
-                )
-            }),
-    )
+        })
 }
 
 #[cfg(test)]
@@ -440,27 +403,21 @@ mod tests {
     #[test]
     fn they_stay_while_the_pointer_is_near_them() {
         let width = 1536.0;
-        let pill = at_rest(width, 3);
-        assert!(wants_out(true, pill.x + 5.0, pill.bottom() + 10.0, width));
-        assert!(!wants_out(true, pill.x - 60.0, 10.0, width));
+        assert!(wants_out(true, width - OPEN[0] + 5.0, OPEN[1] + 5.0, width));
+        assert!(!wants_out(true, width - OPEN[0] - 60.0, 10.0, width));
         assert!(!wants_out(true, 1500.0, 200.0, width));
     }
 
     #[test]
-    fn it_grows_out_of_the_right_edge_and_ends_flush_in_the_corner() {
-        let rest = at_rest(1536.0, 3);
-        let (hidden, _) = grown(rest, 0.0, 8.0);
-        assert!(hidden.w.abs() < 1e-3, "nothing of it is there");
-        assert!(hidden.y > 0.0 && hidden.bottom() < HEIGHT, "it starts as a drop beside the icons");
-        let (there, corners) = grown(rest, 1.0, 8.0);
-        assert!((there.x - rest.x).abs() < 1e-3 && (there.w - rest.w).abs() < 1e-3);
-        assert_eq!((there.y, there.bottom()), (0.0, HEIGHT));
-        assert_eq!(corners, [0.0, 8.0, 0.0, CORNER], "round only at the lower left and the window's own corner");
-        for step in 0..=20 {
-            let (on_the_way, _) = grown(rest, step as f32 / 20.0, 0.0);
-            assert!((on_the_way.right() - 1536.0).abs() < 1e-3, "it never leaves the edge");
-            assert!(on_the_way.w < rest.w + ROOM, "nor its surface");
-        }
+    fn each_section_goes_down_to_the_fold() {
+        let width = 1536.0;
+        assert_eq!(section_at(1535.5, 0.2, width, 3), Some(0), "the very corner is close");
+        assert_eq!(section_at(1514.0, 60.0, width, 3), Some(0));
+        assert_eq!(section_at(1470.0, 18.0, width, 3), Some(1));
+        assert_eq!(section_at(1426.0, 18.0, width, 3), Some(2));
+        assert_eq!(section_at(1380.0, 3.0, width, 3), Some(2), "the last one goes on to the end of the fold");
+        assert_eq!(section_at(1426.0, 50.0, width, 3), None, "the curl");
+        assert_eq!(section_at(1300.0, 3.0, width, 3), None);
     }
 
     #[test]
@@ -475,8 +432,9 @@ mod tests {
     }
 
     #[test]
-    fn the_icons_follow_from_the_edge_and_all_arrive() {
-        assert!(arrived(0.45, 0) > arrived(0.45, 1) && arrived(0.45, 1) > arrived(0.45, 2));
-        assert!((0..3).all(|icon| arrived(0.0, icon) == 0.0 && arrived(1.0, icon) == 1.0));
+    fn the_curl_uncovers_the_icon_nearest_the_side_first() {
+        let shows = |shown: f32, middle: f32| uncovered(Peel::new(shown).past_fold([middle, 18.0]));
+        assert!(shows(0.25, 22.0) > shows(0.25, 66.0) && shows(0.4, 66.0) > shows(0.4, 110.0));
+        assert!([22.0, 66.0, 110.0].iter().all(|at| shows(0.0, *at) == 0.0 && shows(1.0, *at) == 1.0));
     }
 }

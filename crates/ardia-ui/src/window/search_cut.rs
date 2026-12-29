@@ -76,7 +76,7 @@ pub struct FirstLook {
     pub full: bool,
 }
 
-fn css_color(text: &str) -> Option<Hsla> {
+pub(crate) fn css_color(text: &str) -> Option<Hsla> {
     let inner = text.strip_prefix("rgba(").or_else(|| text.strip_prefix("rgb("))?;
     let mut parts = inner.trim_end_matches(')').split([',', ' ', '/']).filter(|p| !p.is_empty());
     let mut channel = || parts.next()?.parse::<f32>().ok();
